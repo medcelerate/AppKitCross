@@ -125,7 +125,7 @@ function New-DerivedGuid([string]$text) {
     # Guid.ToByteArray is little-endian in the first three fields; the RFC hashes network order.
     [array]::Reverse($ns, 0, 4); [array]::Reverse($ns, 4, 2); [array]::Reverse($ns, 6, 2)
     $sha1 = [System.Security.Cryptography.SHA1]::Create()
-    try { $hash = $sha1.ComputeHash($ns + [Text.Encoding]::UTF8.GetBytes($text)) } finally { $sha1.Dispose() }
+    try { $hash = $sha1.ComputeHash([byte[]]($ns + [Text.Encoding]::UTF8.GetBytes($text))) } finally { $sha1.Dispose() }
     $bytes = $hash[0..15]
     $bytes[6] = ($bytes[6] -band 0x0F) -bor 0x50
     $bytes[8] = ($bytes[8] -band 0x3F) -bor 0x80
@@ -194,7 +194,9 @@ $iconLeaf = if ($iconPath) { Split-Path $iconPath -Leaf } else { "" }
 # --- Tools ------------------------------------------------------------------------------------
 if (-not $Iscc) {
     $candidates = @()
-    foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+    $bases = @(${env:ProgramFiles(x86)}, $env:ProgramFiles)
+    if ($env:LOCALAPPDATA) { $bases += Join-Path $env:LOCALAPPDATA "Programs" }
+    foreach ($base in $bases) {
         if ($base) { $candidates += Join-Path $base "Inno Setup 6\ISCC.exe" }
     }
     $Iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -206,7 +208,7 @@ if ($Certificate) {
     $Certificate = (Resolve-Path $Certificate).Path
     $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($cmd) { $signtool = $cmd.Source }
-    else {
+    elseif (${env:ProgramFiles(x86)}) {
         $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
         $found = @(Get-ChildItem (Join-Path $kits "*\x64\signtool.exe") -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
         if ($found.Count) { $signtool = $found[0].FullName }
@@ -298,7 +300,10 @@ Write-Host "Wrote $iss"
 $isccArgs = @("/Qp", $iss)
 if ($signtool) {
     # Inno's placeholders: $f the file to sign, $q a quote. The password is on this command line only.
-    $define = '/Sappkitcross=$q' + $signtool + '$q sign /f $q' + $Certificate + '$q /p ' + $CertificatePassword + ' /fd SHA256 /tr ' + $TimestampUrl + ' /td SHA256 $f'
+    # Inno reads `$` in the command as a placeholder, so a literal one is `$$`; the password
+    # is quoted with $q so a space in it stays one argument.
+    function InnoLiteral([string]$s) { return $s -replace '\$', '$$$$' }
+    $define = '/Sappkitcross=$q' + (InnoLiteral $signtool) + '$q sign /f $q' + (InnoLiteral $Certificate) + '$q /p $q' + (InnoLiteral $CertificatePassword) + '$q /fd SHA256 /tr ' + $TimestampUrl + ' /td SHA256 $f'
     $isccArgs = @($define) + $isccArgs
 }
 Write-Host "ISCC $iss"
