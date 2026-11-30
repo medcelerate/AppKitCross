@@ -237,6 +237,28 @@ the Windows directories and a scratch `LOCALAPPDATA`, and fails on an early exit
 its own repository) is the worked example: bundle, `BUILD-INFO.txt` with both commits and
 the toolchain, the tester README, licences, zip, sidecar, verify.
 
+### Installers (Windows)
+
+ADR-0056. The zip is a portable folder; `tools/windows/make-installer.ps1` wraps the same
+folder in a per-user Inno Setup installer:
+
+```powershell
+pwsh tools\windows\make-installer.ps1 -Folder .build\bundle\MyApp -Publisher "Me" -Url https://example.com [-Label 1.0+gabc1234] [-LicenseFile LICENSE] [-Certificate code.pfx -CertificatePassword ...]
+```
+
+It reads the folder's Info.plist, writes `<Name>-setup.iss` and compiles it with ISCC (Inno
+Setup 6: preinstalled on GitHub's `windows-2022` runners; `winget install --id
+JRSoftware.InnoSetup -e` on a PC) into `<Name>-<label>-windows-<arch>-setup.exe` and a
+`.sha256` sidecar. The installer needs no administrator rights (`%LOCALAPPDATA%\Programs\<Name>`),
+puts a Start-menu shortcut with the bundle identifier as its AppUserModelID and a toast
+activator CLSID where UserNotifications expects them (ADR-0043), seeds the matching HKCU
+`AppUserModelId` key, upgrades in place (stable AppId derived from the bundle identifier,
+closes a running copy) and uninstalls from Settings > Apps, leaving the app's data. A folder
+with only a PNG icon gets a `.ico` made from it first (the shortcut and Settings > Apps show
+it). With `-Certificate`, the executable, the installer and the uninstaller are signed with
+signtool; without one, SmartScreen warns on first run like it does for the bare executable.
+Sibyl's `Scripts/package_windows.ps1 -Installer` and its `release.yml` are the worked example.
+
 ### Crash reports
 
 `NSApplication` installs a crash handler at launch on Windows and Linux. A crash leaves:

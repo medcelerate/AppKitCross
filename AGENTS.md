@@ -477,7 +477,10 @@ write diagnostics with `fputs(_, stderr)`, never `FileHandle.standardError.write
 corelibs implementation traps on a missing handle (ADR-0055). `--include <path>` adds a file or directory the app opens at run
 time (`LoadLibrary`/`dlopen` libraries) or a tester README; `--zip` also writes `<zip>.sha256`,
 and `tools/windows/verify-bundle.ps1 -Zip <zip>` runs the zip the way a tester will
-(ADR-0055). Crash reports go to `%LOCALAPPDATA%\<bundle id>\Crashes` or
+(ADR-0055). `tools/windows/make-installer.ps1 -Folder <folder>` wraps the folder in a per-user
+Inno Setup installer (`<Name>-<version>-windows-<arch>-setup.exe` + `.sha256`) whose Start-menu
+shortcut carries the AppUserModelID toasts need, upgrades in place, uninstalls from Settings >
+Apps and is Authenticode-signed when given `-Certificate` (ADR-0056). Crash reports go to `%LOCALAPPDATA%\<bundle id>\Crashes` or
 `~/.local/share/<bundle id>/Crashes`; `APPKITWIN_CRASH_TEST=1` crashes a second after launch
 to check them.
 
