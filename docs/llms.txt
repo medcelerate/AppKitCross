@@ -1,0 +1,34 @@
+# AppKitCross
+
+> AppKitCross implements Apple's AppKit, SwiftUI, Combine, CoreGraphics, CoreText, QuartzCore, Metal, MetalKit, UniformTypeIdentifiers, ImageIO, AVFAudio, UserNotifications, ServiceManagement, OSLog, Network and CoreMIDI under Apple's module names and exact signatures, so an unmodified Swift Mac app builds and runs on Windows (Win32, Direct2D, DirectWrite, DirectComposition, Direct3D 12) and Linux (X11 or Wayland, Cairo, Pango, Vulkan). Apps consume it as a SwiftPM dependency; members not yet written trap with "AppKitCross: `name` is not implemented yet", and macOS-only features trap with "exists only on macOS".
+
+Source: https://github.com/medcelerate/AppKitCross (Apache License 2.0, branch `main`, Swift 6.2 or newer). There are no release tags yet; depend on `branch: "main"` or pin a `revision:`.
+
+Add it to a package:
+
+    dependencies: [.package(url: "https://github.com/medcelerate/AppKitCross.git", branch: "main")],
+    targets: [.executableTarget(name: "MyApp", dependencies: [
+        .product(name: "AppKit", package: "AppKitCross"),
+        .product(name: "SwiftUI", package: "AppKitCross"),
+    ])]
+
+An agent porting someone else's Mac app should start with AGENTS.md. Contributors to the port itself follow CLAUDE.md and docs/DEVELOPMENT.md. Markdown files below are the raw files on GitHub; the same paths exist in a checkout.
+
+## Docs
+
+- [AGENTS.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/AGENTS.md): porting a Mac app with this package: the dependency, builds on macOS/Windows/Linux, headless tests and screenshots, the porting checklist, platform behaviour (notifications, file dialogs, input methods), reporting gaps, shipping
+- [README.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/README.md): overview, the examples, the getting-started commands
+- [docs/API-COVERAGE.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/API-COVERAGE.md): every AppKit type with its status (hand-written, generated, Apple-only) and how many members still trap
+- [docs/compatibility/swiftui-apps.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/compatibility/swiftui-apps.md): every gap real open-source SwiftUI apps hit on the port, with root cause and fix
+- [docs/compatibility/swiftui-shims.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/compatibility/swiftui-shims.md): how to shim API the port does not declare, and the earlier shims that are now part of the port
+- [docs/compatibility/swiftui-libraries.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/compatibility/swiftui-libraries.md): third-party SwiftUI packages built against the port, verdict per platform and the API gaps they found
+- [docs/DEVELOPMENT.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/DEVELOPMENT.md): repository layout, building and testing each platform, the Linux container, runtime switches (`APPKITWIN_*`), threading
+- [docs/ARCHITECTURE.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/ARCHITECTURE.md): module map, the platform seam, the drawing path, how the Objective-C runtime dependence is handled
+- [docs/ROADMAP.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/docs/ROADMAP.md): milestone status, what is verified on real Windows hardware, what is not there yet
+- [docs/decisions/](https://github.com/medcelerate/AppKitCross/tree/main/docs/decisions): the architecture decision records (ADR-0001 onward), one per subsystem
+
+## Optional
+
+- [CLAUDE.md](https://raw.githubusercontent.com/medcelerate/AppKitCross/main/CLAUDE.md): conventions for changing AppKitCross itself
+- [Examples/](https://github.com/medcelerate/AppKitCross/tree/main/Examples): small programs that build from the same source on macOS, Windows and Linux, plus two vendored real SwiftUI apps (DailyTodo, MDVault)
+- [tools/library-compat.sh](https://github.com/medcelerate/AppKitCross/blob/main/tools/library-compat.sh): the two-step build for third-party SwiftUI packages that do not depend on AppKitCross
