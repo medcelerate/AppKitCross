@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+
+# Machine-readable summary of the project for language-model agents:
+# https://medcelerate.github.io/AppKitCross/llms.txt
+Sitemap: https://medcelerate.github.io/AppKitCross/sitemap.xml
