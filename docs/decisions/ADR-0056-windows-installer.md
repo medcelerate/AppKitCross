@@ -74,13 +74,45 @@ than tracking `main`: a release built from a tag has to name the port it was bui
 
 ## Verification
 
-Planned, to be recorded here when done: one manual run of Sibyl's release workflow on
-`windows-2022` attaches the zip, the installer and both sidecars; on Evan's Windows PC the
-installer is run from a double-click (no UAC prompt), the app launched from the Start menu
-(no console window), the shortcut's `System.AppUserModel.ID` read back as
-`live.clockworks.sibyl` and a toast posted to that ID from PowerShell displayed, a second run
-of the installer upgraded in place without a second Start-menu entry, and the uninstaller
-removed the folder, the shortcut and the HKCU keys while leaving `%LOCALAPPDATA%\Sibyl`.
+- CI: Sibyl's release workflow, run by hand on `windows-2022` (run 46539459887 at Sibyl
+  39d2c87, port 2758155), built `Sibyl-0.1.0+g39d2c87-windows-x86_64-setup.exe` (42.5 MB,
+  unsigned) and the zip, passed `verify-bundle.ps1` and uploaded both with their `.sha256`
+  sidecars. A second run at Sibyl d78fb28 (46546114167) passed both the DMG and the
+  Windows job.
+- Evan's PC (Windows 11 25H2, build 26200), with that run's artifact:
+  - Both checksums matched their sidecars.
+  - Started from Explorer, the installer raised no UAC prompt, proposed
+    `%LOCALAPPDATA%\Programs\Sibyl` and showed the Sibyl icon. "Launch Sibyl" started the
+    app with no console (PE subsystem 2) and the Sibyl window icon.
+  - Started from the Start-menu shortcut, the app also ran with no console.
+  - The shortcut reads back `System.AppUserModel.ID` = `live.clockworks.sibyl`, with the
+    derived ToastActivatorCLSID. The HKCU `AppUserModelId` key carries `DisplayName`,
+    `IconUri` and the same `CustomActivator`.
+  - A toast posted to that ID from PowerShell showed at once, titled Sibyl with its icon.
+    There was no indexing delay.
+  - Running the same installer again while Sibyl ran:
+    - skipped the folder page and offered to close Sibyl;
+    - reinstalled into the same folder and relaunched the app;
+    - left one shortcut and one HKCU uninstall entry (Sibyl 0.1.0, publisher Clockworks),
+      with nothing under HKLM.
+  - The uninstaller removed the folder, the shortcut, the `AppUserModelId` key and the
+    uninstall entry. `%LOCALAPPDATA%\Sibyl` stayed.
+
+Not covered, or seen and left alone:
+
+- **SmartScreen untested.** Files fetched with `gh run download` carry no Mark of the Web,
+  so SmartScreen never checked the installer. The "unknown publisher" path still needs a
+  browser download of an unsigned build.
+- **First launch minimized.** The window started from the wizard's last page came up
+  minimized. The `[Run]` entry uses Inno's default show command, and a launch from the
+  Start menu came up normally. This is probably the wizard keeping the foreground, but it
+  was seen once and the cause is not confirmed.
+- **Stock wizard artwork.** The Completing page shows Inno's stock side image.
+  `WizardImageFile` and `WizardSmallImageFile` generated from the app icon would brand it.
+  This is a cosmetic follow-up.
+- **No uninstall-complete message.** The tester saw no message after uninstalling
+  interactively. Inno normally shows one; whether it was dismissed or never shown is
+  unconfirmed. Removal itself was complete.
 
 ## Consequences
 
