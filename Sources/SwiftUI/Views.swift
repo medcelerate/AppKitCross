@@ -426,6 +426,25 @@ final class _TextView: NSView {
         return (firstFont.ascender.rounded(.up), (used.height + lastFont.descender).rounded(.up))
     }
 
+    /// `APPKITWIN_TRACE_VIEWS`: the string and font, the ideal (one-line) size, how many
+    /// lines it takes at the width it was given, and the ink of the one-line layout.
+    override var _traceDetails: String {
+        let saved = container.size
+        defer { container.size = saved }
+        let font = storage.length > 0 ? storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+        let ideal = size(for: nil)
+        container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+        var lines = 0
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) { _, _, _, _, _ in lines += 1 }
+        let used = layoutManager.usedRect(for: container)
+        container.size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let range = layoutManager.glyphRange(for: container)
+        let ink = NSView._inkWidth(width: ideal.width + 40, height: ideal.height + 8) {
+            layoutManager.drawGlyphs(forGlyphRange: range, at: NSPoint(x: 0, y: 4))
+        }
+        return "text '\(storage.string)' font \(font?.fontName ?? "?") \(font?.pointSize ?? 0) ideal \(ideal.width)x\(ideal.height) at width \(bounds.width): \(lines) line(s) used \(used.width) ink \(ink.map { "\($0)" } ?? "n/a")"
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
         let range = layoutManager.glyphRange(for: container)

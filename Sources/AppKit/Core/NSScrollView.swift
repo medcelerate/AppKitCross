@@ -732,3 +732,46 @@ import CoreText
     open func findBarViewDidChangeHeight() { MainActor.assumeIsolated { tile() } }
     private var _isFindBarVisible = false
 }
+
+// MARK: - Paging keys
+
+/// Page Up/Down, Home/End and the document-movement commands reach the scroll view through
+/// the responder chain from a focused view inside it (a list without a selection, a form
+/// control), as AppKit's scroll view answers `pageDown:`, `scrollPageDown:` and
+/// `scrollToEndOfDocument:` (the PC round of ADR-0056: End and Page Down did nothing in a
+/// 2,800-row log). A text view handles these itself and never forwards them.
+extension NSScrollView: NSSelectorHandling {
+    private static let pageDownSelectors = [Selector(("pageDown:")), Selector(("scrollPageDown:"))]
+    private static let pageUpSelectors = [Selector(("pageUp:")), Selector(("scrollPageUp:"))]
+    private static let beginningSelectors = [Selector(("scrollToBeginningOfDocument:")), Selector(("moveToBeginningOfDocument:")), Selector(("moveToBeginningOfLine:"))]
+    private static let endSelectors = [Selector(("scrollToEndOfDocument:")), Selector(("moveToEndOfDocument:")), Selector(("moveToEndOfLine:"))]
+
+    /// Whether the document is taller than the clip view along y: only then are the keys the
+    /// scroll view's (a short document leaves them to the rest of the chain).
+    @MainActor private var _scrollsVertically: Bool {
+        let clip = contentView
+        return clip.documentRect.height > clip.bounds.height + 0.5
+    }
+
+    public func respondsToSelectorAction(_ action: Selector) -> Bool {
+        guard _scrollsVertically else { return false }
+        return (Self.pageDownSelectors + Self.pageUpSelectors + Self.beginningSelectors + Self.endSelectors).contains(action)
+    }
+
+    public func performSelectorAction(_ action: Selector, with sender: Any?) -> Bool {
+        guard _scrollsVertically else { return false }
+        let clip = contentView
+        let doc = clip.documentRect
+        var o = clip.bounds.origin
+        // A page is the visible height less `verticalPageScroll`, so a line of context stays.
+        let page = max(1, clip.bounds.height - verticalPageScroll)
+        if Self.pageDownSelectors.contains(action) { o.y += clip.isFlipped ? page : -page }
+        else if Self.pageUpSelectors.contains(action) { o.y += clip.isFlipped ? -page : page }
+        else if Self.beginningSelectors.contains(action) { o.y = clip.isFlipped ? doc.minY : doc.maxY }
+        else if Self.endSelectors.contains(action) { o.y = clip.isFlipped ? doc.maxY : doc.minY }
+        else { return false }
+        clip.scroll(to: o)
+        reflectScrolledClipView(clip)
+        return true
+    }
+}

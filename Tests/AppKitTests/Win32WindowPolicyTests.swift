@@ -19,6 +19,18 @@ final class Win32WindowPolicyTests: XCTestCase {
         XCTAssertEqual(Win32WindowPolicy.redirectionBitmap(styleMask: [.borderless, .nonactivatingPanel], applicationHasMenuBar: true, legacyTarget: false, presentationAvailable: true), .none)
     }
 
+    func testOnlyShadowedWindowsTakeRoundedCorners() {
+        // Windows 11 rounds, shadows and outlines a window together: a popover drawing its
+        // own shadow (no platform shadow) must not be rounded, or the rectangle shows.
+        var c = PlatformWindowChrome()
+        XCTAssertTrue(Win32WindowPolicy.roundsCorners(chrome: c))
+        c.hasShadow = false
+        XCTAssertFalse(Win32WindowPolicy.roundsCorners(chrome: c))
+        c.hasShadow = true
+        c.roundedCorners = false
+        XCTAssertFalse(Win32WindowPolicy.roundsCorners(chrome: c))
+    }
+
     func testRequestedSurfaceWins() {
         XCTAssertEqual(Win32WindowPolicy.redirectionBitmap(styleMask: app.union(.fullSizeContentView), applicationHasMenuBar: false, legacyTarget: false, presentationAvailable: true, requested: true), .keptByRequest)
         XCTAssertTrue(Win32WindowPolicy.RedirectionBitmap.keptByRequest.keeps)

@@ -359,19 +359,25 @@ public final class _ViewNode {
     }
 
     private func reconcile(_ boxes: [_AnyViewBox], environment env: EnvironmentValues, force: Bool) {
-        var old = children
+        let old = children
         var next: [_ViewNode] = []
         next.reserveCapacity(boxes.count)
+        // Kept children by id: a linear search of the old children for each box was
+        // quadratic (3,000 identified rows: 4.5 million AnyHashable comparisons a pass).
+        var byID: [AnyHashable: [Int]] = [:]
+        for (k, o) in old.enumerated() { if let id = o.box.id { byID[id, default: []].append(k) } }
+        var taken = [Bool](repeating: false, count: old.count)
         let lazy = lazyRowsContainer
+        lazy?.refreshBand()
         var cursor: CGFloat = 0
         for (i, b) in boxes.enumerated() {
             var match: _ViewNode? = nil
             if let id = b.id {
-                if let k = old.firstIndex(where: { $0.box.id == id && $0.box.viewType == b.viewType }) { match = old.remove(at: k) }
-            } else if i < old.count, old[i].box.id == nil, old[i].box.viewType == b.viewType {
-                match = old.remove(at: i)
-                // Keep positional matching aligned after a removal.
-                old.insert(_placeholder, at: i)
+                if let k = byID[id]?.first(where: { !taken[$0] && old[$0].box.viewType == b.viewType }) { taken[k] = true; match = old[k] }
+            } else if i < old.count, !taken[i], old[i].box.id == nil, old[i].box.viewType == b.viewType {
+                // Positional matching stays aligned: a kept child keeps its index.
+                taken[i] = true
+                match = old[i]
             }
             let node: _ViewNode
             if let m = match {
@@ -408,7 +414,7 @@ public final class _ViewNode {
             node.update(box: unchanged || equal ? nil : b, environment: env, force: (force && !equal) || match == nil)
             next.append(node)
         }
-        for o in old where o !== _placeholder {
+        for (k, o) in old.enumerated() where !taken[k] {
             if let t = o.transition, let anim = o.effectiveAnimation, t.removal != .identity, !o.isExiting {
                 o.beginExit(with: anim)
             } else {

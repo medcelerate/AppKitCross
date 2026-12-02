@@ -61,6 +61,15 @@ public enum Win32WindowPolicy {
         return chrome.backdrop
     }
 
+    /// Whether the window takes DWM's rounded corners (`DWMWCP_ROUND`). Windows 11 gives
+    /// every rounded top-level window the system shadow and border as well, whatever its
+    /// non-client rendering policy says: a popover with no platform shadow still showed a
+    /// rectangular shadow band and a rounded outline under its arrow (the PC round of
+    /// ADR-0056). A window that wants no shadow draws its own shape and keeps square corners.
+    public static func roundsCorners(chrome: PlatformWindowChrome) -> Bool {
+        chrome.roundedCorners && chrome.hasShadow
+    }
+
     /// Whether DWM's one-pixel border (`DWMWA_BORDER_COLOR`) is turned off: on borderless
     /// windows (macOS draws none) and on non-opaque windows whose content covers the frame,
     /// where the border would outline the rectangle around a shape the content draws.

@@ -2858,6 +2858,7 @@ import CoreText
             _lastMouseLocation = event.locationInWindow
             let hit = _hitTest(event.locationInWindow)
             if NSView._traceInvalidation { NSView._trace("mouse down '\(_title)' at \(event.locationInWindow) -> \(hit.map { String(describing: type(of: $0)) } ?? "window") accessory host \(_accessoryHost.map { "\($0.frame) hidden \($0.isHidden) bands \($0.paintedBands)" } ?? "none")") }
+            if NSView._traceViews { NSView._traceViewTree(hit: hit, in: self) }
             _mouseDownView = hit
             if let v = hit, v._takesFirstResponderOnMouseDown, firstResponder !== v { _ = makeFirstResponder(v) }
             _dispatchMouse(event, to: hit ?? self)

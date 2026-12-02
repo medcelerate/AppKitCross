@@ -38,9 +38,34 @@ the port scopes transactions.
 - The popover window is 28 pt wider and taller than its content plus arrow; tests that
   read its frame account for `_NSPopoverPlacement.shadowMargin`.
 
+## Round 2: what the PC round found, and what changed
+
+The PC round (2560×1440 at 100 %, light theme, debug build for the layout items) passed 1,
+3 and 8, failed 2 and 4 (3 and 5 of the table above, which do reproduce there), found the
+post-show load responsive but its log nearly unscrollable downwards (5), and asked for frames
+with origins.
+
+| Report | Finding | Change |
+|--------|---------|--------|
+| Popover (2) | The soft shadow is right, but the HWND still cast a rectangular system shadow and a faint rounded outline under the arrow: with `hasShadow` off the window had `DWMNCRP_DISABLED` but kept `DWMWCP_ROUND`, and Windows 11 gives every rounded top-level window the shadow and border along with the corners. | `Win32WindowPolicy.roundsCorners`: a window takes DWM's rounded corners only when it also wants the shadow; a shadowless window draws its own shape (the popover body is rounded by its frame view) with square DWM corners. |
+| Switch label and chips (3, 5) | Both reproduce: the "Mute transcription" field is 108 × 20 (text measured 104 + the cell's 4) with the switch 8 pt after it, yet the text draws about 2 px past its rect and wraps the last glyph; "Production 62" is laid out 79 wide at one line and draws as two (36 pt tall). The trace carries sizes only, and the host cannot run DirectWrite. The two paths differ (the field measures and draws through an `IDWriteTextLayout`, the chip through the TextKit layer over glyph runs), so the gap is in what DirectWrite measures against what Direct2D draws, not in one caller. | Not fixed here. `APPKITWIN_TRACE_VIEWS=1` logs, on every click, the view tree under the clicked view's grandparent with frames in the window, and for every text field and SwiftUI text its font, measured width, the width it is laid out at, the line count there, and the width of the ink the same drawing leaves in an offscreen bitmap (`NSView._inkWidth`). Those numbers say which side is short, and by how much, for the fix. |
+| Post-show log (5) | Wheel-down moved a few rows for ten notches, bursts almost nothing; End and Page Down did nothing. On the host the scroll position is never reset, but every notch cost a full layout pass (a quarter of a second in a debug build for 2,800 rows): `visibleRect` was converted through the view hierarchy for every row in both the measure and the place pass, the `ForEach` matched its 2,800 identified children by a linear search each (quadratic), and the band's edge met a new deferred row at every notch. Under a Win32 pump that is a pass per wheel message, with the paint and the next messages behind it. End and Page Down reached nothing: a list without a selection took no focus and the scroll view answered no paging command. | The band is read once per pass (`refreshBand`), kept children are matched through a dictionary by id, and a scroll triggers a pass only when a deferred row comes within half the margin of the visible rows (the pass then realizes the whole band): 40 notches cost 2 passes on the host, 0.35 s against 10 s before. `_ListView` accepts first responder whether or not it has a selection, as `NSTableView` does, and sends Page Up/Down, Home and End through the key bindings; `NSScrollView` answers `pageDown:`, `pageUp:`, `scrollPageDown:`, `scrollPageUp:`, `scrollToBeginningOfDocument:`, `scrollToEndOfDocument:` and the move-to-document/line commands when its document is taller than the clip. End lands within one estimated row of the end: the rows it exposes realize in the pass it triggers and move the end by the estimate's error. |
+
+Also from the round: the Linux and Windows test builds need `import Observation` where a
+test declares an `@Observable` model (Apple's SDK re-exports it, corelibs does not). Open
+after this round, for the next one: the overlay scroller of a long log never shows long
+enough to drag on a PC with a mouse (`NSScroller.preferredScrollerStyle` is overlay for
+SwiftUI content on every platform), and a 125-line session took over a second to switch to
+its chat log in the debug build (a frame trace is asked for).
+
 ## Verification
 
 - Host: `SwiftUIAnimationTests.testWithAnimationElsewhereDoesNotAnimateAnUnrelatedChange`,
-  `SwiftUIListLazyRowsTests` (4), `PopoverTests` (19, geometry and pixel tests updated),
+  `SwiftUIListLazyRowsTests` (4), `SwiftUIListLazyScrollTests` (3: wheel notches keep their
+  scroll and cost at most 6 passes in 40, Page Down/End/Page Up/Home on a selection-less
+  list, the view trace's measurement-against-ink line), `PopoverTests` (19, geometry and pixel
+  tests updated), `Win32WindowPolicyTests.testOnlyShadowedWindowsTakeRoundedCorners`,
   `EverydayControlsTests.testProgressViewHostsTheIndicator`; the full host suite passes.
-- Windows PC round: the eight items above, with frames for 3 and 5.
+- Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
+  rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
+  switch label and the chips.

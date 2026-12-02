@@ -311,7 +311,9 @@ final class Win32Window: PlatformWindow {
         }
         setDwmAttribute(Win32Window.dwmwaSystemBackdropType, backdrop)
         setDwmAttribute(Win32Window.dwmwaUseImmersiveDarkMode, Win32Window.systemAppThemeIsDark() ? 1 : 0)
-        setDwmAttribute(Win32Window.dwmwaWindowCornerPreference, _chrome.roundedCorners ? Win32Window.dwmwcpRound : Win32Window.dwmwcpDoNotRound)
+        // Rounded corners come with the system shadow and border on Windows 11, so a
+        // window without a shadow keeps square corners (Win32WindowPolicy.roundsCorners).
+        setDwmAttribute(Win32Window.dwmwaWindowCornerPreference, Win32WindowPolicy.roundsCorners(chrome: _chrome) ? Win32Window.dwmwcpRound : Win32Window.dwmwcpDoNotRound)
         // No shadow: disabling non-client rendering is the closest DWM offers.
         setDwmAttribute(Win32Window.dwmwaNCRenderingPolicy, _chrome.hasShadow ? Win32Window.dwmncrpUseWindowStyle : Win32Window.dwmncrpDisabled)
         // hidesTitle / transparentTitleBar only have a visible effect together with

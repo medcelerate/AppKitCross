@@ -164,7 +164,9 @@ final class _ListView: NSView, NSSelectorHandling {
     private(set) var dropGap: Int?
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { onClick != nil }
+    /// Focusable like SwiftUI's list (an NSTableView) whether or not it has a selection: a
+    /// click gives it the keys, so Page Up/Down, Home and End scroll a selection-less log.
+    override var acceptsFirstResponder: Bool { true }
     /// The rows' separators and selection repaint where rows moved (`place` marks them);
     /// a list growing by a row does not repaint every row.
     override var layerContentsRedrawPolicy: NSView.LayerContentsRedrawPolicy {
@@ -286,8 +288,14 @@ final class _ListView: NSView, NSSelectorHandling {
             if onDelete?() != true { super.keyDown(with: event) }
         default:
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "a", let onSelectAll { onSelectAll() }
+            else if Self.isPagingKey(event) { interpretKeyEvents([event]) }   // pageDown: etc. up the chain to the scroll view
             else { super.keyDown(with: event) }
         }
+    }
+    /// Page Up/Down, Home and End (the function-key code points AppKit reports them as).
+    private static func isPagingKey(_ event: NSEvent) -> Bool {
+        guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
+        return (0xF729...0xF72D).contains(scalar.value) && scalar.value != 0xF72A
     }
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
@@ -336,16 +344,24 @@ final class _ListRowsPrimitive: _Primitive {
     /// Where rows are realized, in the document view's coordinates: the visible rows and
     /// two screens (at least 1200 points) above and below them, so a scroll's first frames
     /// have rows ready and a list of a few dozen rows is realized whole, as before.
-    private var realizationBand: ClosedRange<CGFloat> {
+    /// Read once per pass by `refreshBand`: `visibleRect` converts through the view
+    /// hierarchy, and asking it for every row (twice per pass for 3,000 rows) was a quarter
+    /// of a second per wheel notch in a debug build (the PC round of ADR-0056).
+    private var band: ClosedRange<CGFloat> = 0...2000
+    /// The visible rows themselves, for the scroll hysteresis.
+    private var visibleBand: ClosedRange<CGFloat> = 0...800
+    /// Layout passes placed (tests count how many a scroll costs).
+    private(set) var layoutPasses = 0
+    func refreshBand() {
         let visible = view.visibleRect
         let height = visible.height > 0 ? visible.height : 800
         let top = visible.height > 0 ? visible.minY : 0
         let margin = max(2 * height, 1200)
-        return (top - margin)...(top + height + margin)
+        visibleBand = top...(top + height)
+        band = (top - margin)...(top + height + margin)
     }
     private func inBand(top: CGFloat, bottom: CGFloat) -> Bool {
-        let band = realizationBand
-        return bottom >= band.lowerBound && top <= band.upperBound
+        bottom >= band.lowerBound && top <= band.upperBound
     }
     /// The `ForEach` asks, element by element in order: a row placed before is judged by its
     /// frame, a new one by the running estimate `cursor` (its bottom edge is left there).
@@ -372,10 +388,16 @@ final class _ListRowsPrimitive: _Primitive {
     }
     /// The clip view scrolled: when deferred rows came into the band, the list measures
     /// and places again (their bodies run in that pass).
+    /// A deferred row within half the margin of the visible rows triggers the pass, which
+    /// then realizes the whole band: the next half margin of scrolling costs no pass (every
+    /// wheel notch re-laid the list out while the band's edge kept meeting deferred rows).
     private func scrolled() {
         guard hasDeferredRows, let node else { return }
+        refreshBand()
+        let slack = (visibleBand.lowerBound - band.lowerBound) / 2
+        let inner = (visibleBand.lowerBound - slack)...(visibleBand.upperBound + slack)
         for r in rowNodes where r.isDeferred {
-            if let f = lastRowFrames[ObjectIdentifier(r)], inBand(top: f.minY, bottom: f.maxY) {
+            if let f = lastRowFrames[ObjectIdentifier(r)], f.maxY >= inner.lowerBound, f.minY <= inner.upperBound {
                 node.invalidateMeasurement()
                 return
             }
@@ -442,7 +464,7 @@ final class _ListRowsPrimitive: _Primitive {
         for (i, c) in node.children.enumerated() {
             var inner = context
             if node.primitive is _ForEachPrimitive, context.actions != nil || context.move != nil, context.offset == nil { inner.offset = i }
-            if c.box.value is _MetadataView || c.isDeferred { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
+            if c.isDeferred || c.box.value is _MetadataView { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
             if c.box.value is EmptyView { continue }
             if let p = c.primitive, p.isLayoutTransparent {
                 if let actions = p as? _RowActionsPrimitive { inner.actions = actions; inner.offset = nil }
@@ -496,6 +518,7 @@ final class _ListRowsPrimitive: _Primitive {
     override func sizeThatFits(_ proposal: ProposedViewSize, node: _ViewNode) -> CGSize {
         var height: CGFloat = 0
         var width: CGFloat = 0
+        refreshBand()
         // Rows get the list's width. Under an infinite (or no) width the list takes its
         // rows' ideal width, as SwiftUI's does: a row with a Spacer offered infinity would
         // answer infinity and make the list infinitely wide.
@@ -522,6 +545,8 @@ final class _ListRowsPrimitive: _Primitive {
     override func place(node: _ViewNode, in rect: CGRect) {
         var y = rect.minY
         var frames: [CGRect] = []
+        refreshBand()
+        layoutPasses += 1
         let entries = rowEntries(node)
         let nodes = entries.map(\.node)
         rowNodes = nodes
