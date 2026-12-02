@@ -58,6 +58,77 @@ enough to drag on a PC with a mouse (`NSScroller.preferredScrollerStyle` is over
 SwiftUI content on every platform), and a 125-line session took over a second to switch to
 its chat log in the debug build (a frame trace is asked for).
 
+## Round 3: the live transcript past a thousand lines
+
+The PC's item 6 (release build, live transcript to 1,168 lines) failed outright: frame
+p50 62 ms and p95 695 ms at 1,054 lines, memory from 520 MB at 59 lines to 2,734 MB at
+1,168 (about 2 MB a line; the pre-fix tester build ends near 2.5 GB too), typing queued
+for 9 to 12 s, a tab switch 1.8 to 4.8 s, the UI thread at 79 % beside a 97 %-busy
+non-UI, non-Whisper thread. Following the live edge itself passed, with one glitch: a line
+that landed drew over the previous last row for a few seconds.
+
+A host benchmark (1,000 appends into Sibyl's list shape, a spring `scrollTo` per line, six
+animation frames each) reproduces both curves: 27 ms an append at 100 lines, 214 ms at 1,000; about 200 KB retained a line,
+235 MB resident at 1,000 lines (debug host build). Sampling the late appends:
+
+- **Every row ever realized stayed realized.** Rows are deferred when they come into the
+  `ForEach` out of band, but a realized row that scrolled out of the band was marked
+  deferred *with its subtree still attached*: no body ran for it again, but its nodes,
+  backing views and text layouts stayed, 200 KB a line on the host (TextKit and the view
+  tree; on the PC, DirectWrite layouts and Direct2D resources on top). Nothing ever freed
+  them: the whole log was resident as views.
+- **Every animation frame walked them all.** A spring `scrollTo` runs through
+  `_ViewRoot.advanceAnimations`, which visits every node and then syncs backing views from
+  the root; `_ListRowsPrimitive.refreshHighlight` collected every row's backing views on
+  each sync to repaint selection colours, and a layout pass measured the first baseline of
+  every realized `HStack`. All proportional to the rows kept, so proportional to the log.
+- **The glitch:** `estimatedRowHeight` is the rounded mean of the realized rows and was
+  re-applied to every deferred slot in each pass; when the mean moved by a point, every slot
+  above the live edge moved, the realized rows below shifted by that times the deferred
+  count, and the spring animated them while the new row was placed where it was: the two
+  overlapped until the spring settled.
+
+What changed (`Sources/SwiftUI/Lists.swift`, `Runtime.swift`):
+
+- `_ViewNode.derealize()` takes a realized row back to the deferred state: the subtree
+  goes (backing views out, `onDisappear`, measurements), `@State` cells stay, the next pass
+  in band runs the body again (and `onAppear`), as a lazy stack does.
+- `shouldRealize` judges a deferred row by the band and a realized one by the band plus a
+  margin on each side (`keepRange`): beyond it the row de-realizes before the `ForEach`
+  defers it. A pass without a body re-run (a scroll) does the same in `derealizeFarRows`.
+  Headers and footers, rows whose selection tag differs from their id, and the row holding
+  the first responder keep their bodies. Only `ForEach` elements are candidates: a sentinel
+  row with an `.id` of its own keeps its real frame for `scrollTo`.
+- Slots: a de-realized row's slot is its measured height (`slotHeights`, keyed by the
+  `ForEach` element so the key survives the change of row node); a row never realized still
+  follows the estimate. The rows above a growing transcript are all de-realized rows, so
+  they never move when a line lands; the new row sits below the previous last one on every
+  frame of the spring.
+- `refreshHighlight` walks only the selected rows and the rows that left the selection.
+- A deferred node ignores `update` (an observation registered while it had a body may still
+  mark it stale).
+
+After: a flat 25 to 29 ms an append without the scroll and 55 to 70 ms with the spring
+`scrollTo` and its six animation frames, from 200 lines to 1,000; live views constant at
+237 and one small deferred node a line; resident flat near 70 MB over 1,000 lines. (The
+first version of the benchmark still read 125 KB a line of growth: `heap` at 300 and 800
+lines showed it was all `CGColor`s, bridged strings and attribute enumerators left in the
+benchmark's never-draining autorelease pool, the per-pass garbage of attributed-string
+layout that an app's run loop drains on every event; a pool per append removed it.)
+The PC's scale, 2 MB a line against the host's 200 KB, is the Win32 backend's: every layer
+with content owns a DirectComposition surface at its pixel size
+(`cd2d_comp_tree_surface_begin_draw`), and a transcript row's layers span the window's
+width, so a kept row cost its surfaces (about 300 KB each at 1.5×) on top of its views
+and DirectWrite layouts. A visual that leaves the scene gives its surface up at
+`end_update`, so bounding the realized rows bounds the surfaces too. Not reproduced on the host: the 97 %-busy non-UI thread (the
+benchmark has no second busy thread; Sibyl's capture, transcript writer and Whisper pump
+are the candidates, and the round asks for its top frames).
+
+Sibyl's side was read and left alone: `TranscriptStore` appends in O(1) (a suffix
+window, no sort), `CombinedTranscriptView` copies the window and re-runs its `ForEach`
+per change, which the deferred rows now make cheap; `TranscriptRow` styles its attributed
+string only when realized.
+
 ## Verification
 
 - Host: `SwiftUIAnimationTests.testWithAnimationElsewhereDoesNotAnimateAnUnrelatedChange`,
@@ -66,6 +137,12 @@ its chat log in the debug build (a frame trace is asked for).
   list, the view trace's measurement-against-ink line), `PopoverTests` (19, geometry and pixel
   tests updated), `Win32WindowPolicyTests.testOnlyShadowedWindowsTakeRoundedCorners`,
   `EverydayControlsTests.testProgressViewHostsTheIndicator`; the full host suite passes.
+- Host, round 3: `SwiftUIListLiveEdgeTests` (3: 300 appends keep the realized rows under
+  250 with the last 50 appends no slower than the first 50, a landed line leaves the rows
+  above it in place on every spring frame, scrolling back realizes de-realized rows at a
+  document height within 2 pt); `SwiftUIListLazyRowsTests` and `SwiftUIListLazyScrollTests`
+  pass unchanged.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
-  switch label and the chips.
+  switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame
+  times, memory per line, the live-edge overlap, the busy thread's frames).

@@ -1,0 +1,156 @@
+// A List followed at its live edge (Sibyl's transcript, PC round 3 of ADR-0056): the rows
+// that scroll far above the visible ones give their bodies up again, so a transcript of a
+// thousand lines costs what a screenful does, the rows above the live edge never move
+// when a line lands, and scrolling back realizes the rows again at their measured heights.
+// On the PC the UI thread saturated past a few hundred lines (p95 695 ms a frame at 1,054)
+// and memory grew 2 MB a line: every appended row stayed realized for good, and every
+// animation frame walked and re-synced them all.
+
+import XCTest
+import Observation
+@testable import AppKit
+@testable import SwiftUI
+
+@Observable @MainActor private final class _LiveModel {
+    var lines: [String]
+    init(_ n: Int) { lines = (0..<n).map { _LiveModel.line($0) } }
+    static func line(_ i: Int) -> String { "Transcript line \(i): the speaker said something worth keeping in the log" }
+}
+private struct _LiveRow: View {
+    let line: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("00:12:34").font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+            Text(line).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 1)
+    }
+}
+/// Sibyl's `LiveTranscriptList`: sentinels, a ScrollViewReader, a spring to the bottom.
+private struct _LiveList: View {
+    let model: _LiveModel
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).id("top")
+                ForEach(model.lines, id: \.self) { _LiveRow(line: $0).id($0) }
+                Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).id("bottom")
+            }
+            .listStyle(.inset)
+            .onChange(of: model.lines.count) { withAnimation(.spring) { proxy.scrollTo("bottom") } }
+        }
+    }
+}
+@MainActor private func _views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(_views) }
+
+final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
+    @MainActor private func host(_ model: _LiveModel) -> (NSWindow, NSHostingView<_LiveList>, HostWindow) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: _LiveList(model: model))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        let host = window._platformWindow as! HostWindow
+        settle(host)
+        return (window, hosting, host)
+    }
+    @MainActor private func settle(_ host: HostWindow) { var n = 0; while host._needsPaint, n < 10 { host.displayIfNeeded(); n += 1 } }
+    /// Appends a line and lets the spring run a few frames.
+    @MainActor private func append(_ model: _LiveModel, host: HostWindow, frames: Int = 3) {
+        model.lines.append(_LiveModel.line(model.lines.count))
+        settle(host)
+        for _ in 0..<frames { CARuntime.tick(); settle(host) }
+    }
+    @MainActor private func rowTexts(_ h: NSView) -> [_TextView] {
+        _views(h).compactMap { $0 as? _TextView }.filter { $0.storage.string.hasPrefix("Transcript line") }
+    }
+    @MainActor private func lineNumbers(_ h: NSView) -> [Int] {
+        rowTexts(h).compactMap { Int($0.storage.string.dropFirst("Transcript line ".count).prefix { $0.isNumber }) }
+    }
+    @MainActor private func list(_ h: NSHostingView<_LiveList>) -> _ListRowsPrimitive {
+        (h.hostingRoot as! _ViewRoot).firstNode { $0.primitive is _ListRowsPrimitive }!.primitive as! _ListRowsPrimitive
+    }
+    @MainActor private func scrollView(_ h: NSView) -> NSScrollView { _views(h).compactMap { $0 as? NSScrollView }.first! }
+    /// Document-coordinate frames of the realized rows' texts, by line number.
+    @MainActor private func documentFrames(_ h: NSView) -> [Int: CGRect] {
+        let doc = scrollView(h).documentView!
+        var out: [Int: CGRect] = [:]
+        for t in rowTexts(h) {
+            guard let n = Int(t.storage.string.dropFirst("Transcript line ".count).prefix { $0.isNumber }) else { continue }
+            out[n] = t.convert(t.bounds, to: doc)
+        }
+        return out
+    }
+
+    func testFollowingTheLiveEdgeKeepsTheRealizedRowsBounded() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            let model = _LiveModel(100)
+            let (w, h, host) = host(model)
+            let sv = scrollView(h)
+            var first: TimeInterval = 0, last: TimeInterval = 0
+            for i in 0..<300 {
+                let t0 = Date()
+                append(model, host: host)
+                let dt = Date().timeIntervalSince(t0)
+                if i < 50 { first += dt } else if i >= 250 { last += dt }
+            }
+            let shown = lineNumbers(h)
+            XCTAssertTrue(shown.contains(399), "the live edge is realized")
+            XCTAssertFalse(shown.contains(50), "rows far above it gave their bodies up")
+            XCTAssertLessThan(shown.count, 250, "a screenful and its margins, not the whole log: \(shown.count) rows realized")
+            XCTAssertGreaterThan(list(h).derealizedCount, 200)
+            XCTAssertEqual(sv.contentView.bounds.maxY, sv.documentView!.frame.height, accuracy: 2, "still at the live edge")
+            // Per-append cost does not grow with the log (it grew tenfold over 1,000 lines).
+            XCTAssertLessThan(last, first * 3 + 0.2, "the last 50 appends took \(last)s, the first 50 \(first)s")
+            w.close()
+        }
+    }
+
+    func testAnAppendedLineLeavesTheRowsAboveItInPlace() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            let model = _LiveModel(100)
+            let (w, h, host) = host(model)
+            for _ in 0..<200 { append(model, host: host) }
+            let before = documentFrames(h)
+            let lastLine = model.lines.count - 1
+            XCTAssertNotNil(before[lastLine])
+            // The line lands; the spring to the bottom is mid-flight after one frame and over
+            // after many. The rows already there never move: only the scroll does.
+            model.lines.append(_LiveModel.line(model.lines.count))
+            settle(host)
+            for pass in 0..<12 {
+                let now = documentFrames(h)
+                for (n, f) in before where now[n] != nil {
+                    XCTAssertEqual(now[n]!.minY, f.minY, accuracy: 0.5, "row \(n) moved on frame \(pass) of the append")
+                }
+                XCTAssertGreaterThanOrEqual(now[lastLine + 1]?.minY ?? -1, before[lastLine]!.maxY - 0.5, "the new row sits below the previous last one on frame \(pass)")
+                CARuntime.tick(); settle(host)
+            }
+            w.close()
+        }
+    }
+
+    func testScrollingBackRealizesTheRowsAgainAtTheirHeights() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            let model = _LiveModel(100)
+            let (w, h, host) = host(model)
+            for _ in 0..<200 { append(model, host: host) }
+            let sv = scrollView(h)
+            let height = sv.documentView!.frame.height
+            XCTAssertFalse(lineNumbers(h).contains(0))
+            let realized = list(h).realizedCount
+            sv.contentView.scroll(to: NSPoint(x: 0, y: 0))
+            sv.reflectScrolledClipView(sv.contentView)
+            settle(host)
+            let shown = Set(lineNumbers(h))
+            XCTAssertTrue(shown.contains(0) && shown.contains(10), "the first rows run their bodies again: \(shown.sorted().prefix(5))")
+            XCTAssertFalse(shown.contains(299), "the live edge gave its rows up in turn")
+            XCTAssertGreaterThan(list(h).realizedCount, realized)
+            XCTAssertEqual(sv.documentView!.frame.height, height, accuracy: 2, "the slots of de-realized rows were their measured heights")
+            XCTAssertEqual(sv.contentView.bounds.origin.y, 0, accuracy: 0.5, "the scroll stays where it was put")
+            w.close()
+        }
+    }
+}

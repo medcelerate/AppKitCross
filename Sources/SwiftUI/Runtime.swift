@@ -168,6 +168,22 @@ public final class _ViewNode {
         deferred = nil
         update(box: d.box, environment: d.environment, force: true)
     }
+    /// Puts a realized row back into the deferred state: its subtree goes (backing views
+    /// leave the hierarchy, `onDisappear` fires, measurements drop), its `@State` cells stay,
+    /// and the next pass that finds it near the visible rows runs its body again. The list
+    /// does this to rows far from the band, so a transcript growing at its live edge keeps
+    /// a bounded number of realized rows however long it gets (ADR-0056 round 3: 1,000
+    /// realized rows cost 200 KB each and every animation frame walked them all).
+    func derealize() {
+        guard deferred == nil, !isExiting else { return }
+        let attached = isAttached
+        remove()
+        primitive = nil
+        isAttached = attached
+        needsUpdate = false
+        clearOwnMeasurements()
+        deferred = (box, environment)
+    }
     var isExiting = false
     var exiting: [_ViewNode] = []
 
@@ -291,6 +307,9 @@ public final class _ViewNode {
     /// Brings this node up to date with `box` under `environment`. `force` re-evaluates the
     /// body even when nothing of this node's own changed (the parent handed a new value).
     func update(box newBox: _AnyViewBox?, environment env: EnvironmentValues, force: Bool) {
+        // A deferred row has no body to re-run until the list realizes it (an observed
+        // value a de-realized row once read may still mark it stale).
+        if deferred != nil { return }
         if let newBox { box = newBox }
         // Cleared before the walk: a body run below may mark nodes stale again.
         let walksChildren = subtreeNeedsUpdate
