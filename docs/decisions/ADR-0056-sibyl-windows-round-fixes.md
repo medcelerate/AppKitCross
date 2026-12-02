@@ -129,6 +129,27 @@ window, no sort), `CombinedTranscriptView` copies the window and re-runs its `Fo
 per change, which the deferred rows now make cheap; `TranscriptRow` styles its attributed
 string only when realized.
 
+## What the PC's baseline run settled
+
+The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
+builds, in the round checklist's numbering:
+
+- **Text selection (checklist 7) predates this branch.** `.textSelection(.enabled)` selects
+  nothing on Windows in either build: click, Shift-click, Ctrl+A, a drag across row text and a
+  double-click on a word do nothing in the Chat log and the Combined Log. A pre-existing gap
+  of the port (the modifier is not wired to a selectable text view on Windows), tracked apart
+  from this round.
+- **Lazy rows (checklist 5).** The baseline froze 50 to 60 s (97 s CPU, 695 MB to 1,508 MB)
+  before the Chat log's rows appeared; round 1 took about 4.5 s CPU for the same session.
+- **The wheel (checklist 5).** The baseline moved about 3 rows per 10 notches in both
+  directions, End did nothing, and the overlay scroller's thumb was a sliver: the slow wheel
+  and the missing paging keys predate the branch; round 1 added the asymmetry (up about 20
+  rows per 10 notches, down 4), which round 2 addresses.
+- **Chips (checklist 4).** "Production 1407" wraps onto two lines in the baseline too: the
+  measure-against-ink gap is older than this branch.
+- Noted, not investigated: the baseline froze about 13 s when capture stopped with three
+  lines in the log.
+
 ## Verification
 
 - Host: `SwiftUIAnimationTests.testWithAnimationElsewhereDoesNotAnimateAnUnrelatedChange`,
