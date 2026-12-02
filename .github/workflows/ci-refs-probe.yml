@@ -1,0 +1,28 @@
+# Temporary (removed before merge): sample many windows-2022 VMs for ReFS volumes.
+name: Windows ReFS probe
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: windows-2022
+    steps:
+      - name: Probe
+        shell: pwsh
+        run: |
+          $parts = @()
+          foreach ($v in @("C:", "D:")) {
+            $fs = (fsutil fsinfo volumeinfo $v | Select-String "File System Name") -replace '.*:\s*', ''
+            $parts += "$v=$fs"
+          }
+          $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
+          $parts += "TEMP=$env:TEMP"
+          $parts += "WS=$env:GITHUB_WORKSPACE"
+          $line = $parts -join ' '
+          Write-Host $line
+          Write-Host "::notice title=volumes::$line"
+          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, Size, SizeRemaining
