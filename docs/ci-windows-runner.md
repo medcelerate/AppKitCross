@@ -126,3 +126,82 @@ The earlier hypotheses, each ruled out by the runs above:
 When the toolchain moves past 6.2, try `-j 2` again on the experiment matrix. If several
 from-scratch AppKit builds pass, the driver is fixed. The upstream fix belongs in
 swiftlang/swift-driver: `MultiJobExecutor.executeJob` should emit any error it catches.
+
+# `lld-link: error: not supported` (December 2026)
+
+## Symptom
+
+From 2026-12-01 21:44 UTC, 5 of 8 Windows jobs failed about a minute into the first
+`swift build`, at `[1/1] Compiling plugin AppBundle`:
+
+```
+error: link command failed with exit code 1 (use -v to see invocation)
+lld-link: error: not supported
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+```
+
+Runs 46752271987 (main at ce704c5) and 46759259672 (PR 102), both attempts each, all
+docs-only changes. Toolchain, Visual Studio, `gha-setup-swift` commit and workflow were the
+same in red and green jobs. The runner image was not the variable either: of the eight
+jobs, four failures ran image 20261123.376.1 and one 20261129.381.1, and green jobs ran
+20261123.376.1. Failures came from westus3, northcentralus, eastus and centralus; green
+jobs from westus, westus3 and northcentralus. So it was the VM.
+
+## Root cause
+
+LLVM's `FileOutputBuffer` (which swift-frontend and lld-link use for every object and
+executable) writes `<output>.tmp` and renames it into place with
+`SetFileInformationByHandle(FileRenameInfoEx, FILE_RENAME_FLAG_POSIX_SEMANTICS)`. It falls
+back to a plain rename only on `ERROR_INVALID_PARAMETER`. A file system that answers
+`ERROR_NOT_SUPPORTED` instead, as ReFS does, fails the write with "not supported":
+
+- [swiftlang/swift#88961](https://github.com/swiftlang/swift/issues/88961): `swift build`
+  on a ReFS volume, with the preceding line
+  `Rename failed: ...\Package-1-….o.tmp (exists) -> ...\Package-1.o: not supported`.
+- [git-for-windows/git#5515](https://github.com/git-for-windows/git/pull/5515): the same
+  `FileRenameInfoEx` answer on ReFS, and the fallback git added for it.
+- [Cocoanetics/SwiftBash#124](https://github.com/Cocoanetics/SwiftBash/issues/124): the
+  identical error linking a SwiftPM plugin on a GitHub `windows-2022` runner the same
+  day; it did not recur there on later runs.
+
+What the failing jobs themselves show is where the rename fails. On a clean VM SwiftPM
+compiles and links `Package.swift` into a temporary directory under `%TEMP%`
+(`C:\Users\runneradmin\AppData\Local\Temp`, on the system volume), and that link
+succeeded on every failing VM, since the build got as far as the plugin. The plugin's
+executable is the first thing linked into `.build`, under the workspace on `D:` (the VM's
+Azure temporary disk, label `Temp`), and that is where lld-link failed. So on those VMs
+the D: volume refused the POSIX rename and C: did not.
+
+## Probe results
+
+PR 104 sampled 46 `windows-2022` VMs on 2026-12-02 (a temporary 12- and 20-job probe
+matrix plus the CI jobs), with `tools/windows/posix-rename-probe.ps1` doing LLVM's exact
+rename in `D:\a\_temp`, `%TEMP%` and `C:\a`:
+
+| VMs | C: | D: | TEMP | POSIX rename on D: / TEMP / C: |
+| --- | --- | --- | --- | --- |
+| 46 (36 on image 20261123.376.1, 10 on 20261129.381.1; nine regions, including the four that failed) | NTFS | NTFS | C: | succeeded on all 20 VMs that ran it (rename result 0 in all three) |
+
+No VM reproduced the failure on 2026-12-02, and the unchanged CI (630d6c3) went green
+on both Windows jobs. The VMs that failed on 2026-12-01 were never probed, so their D:
+file system is inferred (ReFS, from the error and the upstream reports), not observed.
+
+## What CI does now
+
+- Both Windows jobs copy the checkout to `C:\a\AppKitCross` with robocopy and run every
+  step there (`defaults.run.working-directory`, the `Examples/Dependent` steps and the
+  artifact paths point at the copy). C: is the system volume, which Windows requires to
+  be NTFS, and it is where the manifest links already succeeded on the failing VMs. The
+  bundle plugin writes to `<package>/.build/bundle`, so `--scratch-path` alone would not
+  have moved everything off D:. C: has about 80 GB free on the image; the build uses a
+  few.
+- TEMP stays where the image puts it, on C:.
+- Each Windows job's second step runs `tools/windows/posix-rename-probe.ps1` on
+  `$RUNNER_TEMP` (D:) and `C:\a`, printing each directory's file system and the Win32
+  result of the POSIX rename (0 = success, 50 = `ERROR_NOT_SUPPORTED`) and raising a
+  warning annotation when it fails. It never fails the job; it is there so the next
+  `not supported` is explained by the log instead of by inference.
+
+When LLVM falls back on `ERROR_NOT_SUPPORTED` too (the fix upstream belongs in
+`llvm/lib/Support/Windows/Path.inc`, `rename_internal`), and the probe has shown D: as
+fine for a while, the copy can go.
