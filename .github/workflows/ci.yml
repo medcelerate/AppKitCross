@@ -54,6 +54,14 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Probe volume file systems (ReFS breaks LLVM's rename-into-place)
+        shell: pwsh
+        run: |
+          foreach ($v in @("C:", "D:")) { Write-Host "== $v"; fsutil fsinfo volumeinfo $v | Select-String "File System Name|Volume Name" }
+          Write-Host "TEMP=$env:TEMP"; Write-Host "TMP=$env:TMP"; Write-Host "GITHUB_WORKSPACE=$env:GITHUB_WORKSPACE"
+          $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
+          Write-Host "== TEMP volume $tv"; fsutil fsinfo volumeinfo $tv
+          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, Size, SizeRemaining
       - uses: compnerd/gha-setup-swift@main
         with:
           branch: swift-6.2-release
@@ -290,6 +298,14 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Probe volume file systems (ReFS breaks LLVM's rename-into-place)
+        shell: pwsh
+        run: |
+          foreach ($v in @("C:", "D:")) { Write-Host "== $v"; fsutil fsinfo volumeinfo $v | Select-String "File System Name|Volume Name" }
+          Write-Host "TEMP=$env:TEMP"; Write-Host "TMP=$env:TMP"; Write-Host "GITHUB_WORKSPACE=$env:GITHUB_WORKSPACE"
+          $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
+          Write-Host "== TEMP volume $tv"; fsutil fsinfo volumeinfo $tv
+          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, Size, SizeRemaining
       - uses: compnerd/gha-setup-swift@main
         with:
           branch: swift-6.2-release
