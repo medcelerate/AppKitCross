@@ -150,9 +150,24 @@ public final class _ViewNode {
     var presentation = _Presentation()
     var runningAnimations: [_RunningAnimation] = []
     var implicitAnimation: Animation? = nil
+    /// The transaction this node was invalidated under in the pending pass: `.some(nil)` for
+    /// a plain state change, `.some(animation)` under `withAnimation`. Cleared with the pass.
+    var invalidationAnimation: Animation?? = nil
     var transition: AnyTransition? = nil
     var insertedThisPass = false
     var hasLaidOut = false
+    /// A list row whose body has not run: the `ForEach` element box and environment it
+    /// will run with once it scrolls near the visible rows (`_ListRowsPrimitive` realizes
+    /// it from `sizeThatFits`/`place`). Until then it has no primitive, no children and no
+    /// backing views, and the list sizes it by its estimate of a row.
+    var deferred: (box: _AnyViewBox, environment: EnvironmentValues)? = nil
+    var isDeferred: Bool { deferred != nil }
+    /// Runs the deferred row's body now (during the list's layout pass).
+    func realize() {
+        guard let d = deferred else { return }
+        deferred = nil
+        update(box: d.box, environment: d.environment, force: true)
+    }
     var isExiting = false
     var exiting: [_ViewNode] = []
 
@@ -191,7 +206,7 @@ public final class _ViewNode {
         var p = parent
         while let n = p { n.subtreeNeedsUpdate = true; p = n.parent }
         clearMeasurementUpChain()
-        root?.noteTransaction(Transaction._current)
+        root?.noteTransaction(Transaction._current, on: self)
         root?.scheduleUpdate()
         if root == nil { onNeedsUpdate?() }
     }
@@ -208,6 +223,22 @@ public final class _ViewNode {
             n = node.parent
         }
         return nil
+    }
+
+    /// The animation for a change to this node's own values (a decoration's offset or
+    /// opacity, set when its body re-ran): the nearest `.animation(_:value:)` scope whose
+    /// value changed, else the transaction of the nearest invalidation that explains the
+    /// re-run (this node's own, or an ancestor's). A `withAnimation` elsewhere in the same
+    /// pass does not reach it: a meter ticking beside a transcript that scrolls under a
+    /// spring kept its peak line, not the spring's overshoot.
+    var ownChangeAnimation: Animation? {
+        var n: _ViewNode? = self
+        while let node = n {
+            if let a = node.implicitAnimation { return a }
+            if let recorded = node.invalidationAnimation { return recorded }
+            n = node.parent
+        }
+        return root?.transactionAnimation
     }
 
     /// Starts (or retargets) an animation of one presentation property.
@@ -309,10 +340,30 @@ public final class _ViewNode {
         }
     }
 
+    /// The list whose rows this `ForEach` supplies directly (through transparent groups and
+    /// row providers such as Section): its elements run their bodies only near the visible
+    /// rows. Sibyl's live transcript and post-show log hold thousands of rows; running every
+    /// row's body for each appended line (and all of them at first render) slowed the app as
+    /// the text grew.
+    private var lazyRowsContainer: _ListRowsPrimitive? {
+        guard primitive is _ForEachPrimitive else { return nil }
+        var p = parent
+        while let n = p {
+            if let prim = n.primitive {
+                if let list = prim as? _ListRowsPrimitive { return list }
+                if !prim.isLayoutTransparent { return nil }
+            } else if !(n.box.value is any _ListRowsProvider) { return nil }
+            p = n.parent
+        }
+        return nil
+    }
+
     private func reconcile(_ boxes: [_AnyViewBox], environment env: EnvironmentValues, force: Bool) {
         var old = children
         var next: [_ViewNode] = []
         next.reserveCapacity(boxes.count)
+        let lazy = lazyRowsContainer
+        var cursor: CGFloat = 0
         for (i, b) in boxes.enumerated() {
             var match: _ViewNode? = nil
             if let id = b.id {
@@ -332,6 +383,20 @@ public final class _ViewNode {
                 root?.noteInserted(node)
             }
             node.parent = self
+            if let lazy {
+                if !lazy.shouldRealize(node, cursor: &cursor) {
+                    node.deferred = (b, env)
+                    next.append(node)
+                    continue
+                }
+                if node.isDeferred {
+                    // Scrolled into range since the last pass: its first body run.
+                    node.deferred = nil
+                    node.update(box: b, environment: env, force: true)
+                    next.append(node)
+                    continue
+                }
+            }
             // An unforced pass hands a kept child the box it already has (the primitive was
             // not re-made): the child re-runs only if it is stale itself, so its measurements
             // stay valid.
@@ -858,6 +923,7 @@ public final class _ViewRoot: NSHostingRoot {
     /// The animation of the transaction that caused the pending update, if any.
     public private(set) var transactionAnimation: Animation?
     private var implicitScopes: [_ViewNode] = []
+    private var invalidatedNodes: [_ViewNode] = []
     private var insertedNodes: [_ViewNode] = []
     private var animating: [_ViewNode] = []
     private var displayLink: CADisplayLink?
@@ -906,8 +972,13 @@ public final class _ViewRoot: NSHostingRoot {
         scheduleUpdate()
     }
 
-    func noteTransaction(_ t: Transaction?) {
-        if let a = t?.animation, !(t?.disablesAnimations ?? false) { transactionAnimation = a }
+    func noteTransaction(_ t: Transaction?, on node: _ViewNode) {
+        let animation = (t?.disablesAnimations ?? false) ? nil : t?.animation
+        if let animation { transactionAnimation = animation }
+        // Invalidated twice in one pass, once under `withAnimation`: the animation stands.
+        if case .some(.some) = node.invalidationAnimation, animation == nil { return }
+        if node.invalidationAnimation == nil { invalidatedNodes.append(node) }
+        node.invalidationAnimation = .some(animation)
     }
     func noteImplicitAnimation(_ node: _ViewNode) { implicitScopes.append(node) }
     func noteInserted(_ node: _ViewNode) { insertedNodes.append(node) }
@@ -1052,6 +1123,8 @@ public final class _ViewRoot: NSHostingRoot {
         insertedNodes = []
         for s in implicitScopes { s.implicitAnimation = nil }
         implicitScopes = []
+        for n in invalidatedNodes { n.invalidationAnimation = nil }
+        invalidatedNodes = []
         transactionAnimation = nil
         updateScheduled = false
     }

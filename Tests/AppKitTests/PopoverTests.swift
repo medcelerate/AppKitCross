@@ -128,28 +128,32 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
         let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
         let anchor = NSRect(x: 400, y: 400, width: 80, height: 24)
         let size = NSSize(width: 200, height: 100)
+        let m = _NSPopoverPlacement.shadowMargin
         let below = _NSPopoverPlacement.compute(anchor: anchor, contentSize: size, preferredSide: .minY, screen: screen)
         XCTAssertEqual(below.side, .minY)
-        XCTAssertEqual(below.frame.maxY, anchor.minY, "the arrow tip touches the anchor's bottom edge")
-        XCTAssertEqual(below.frame.height, size.height + _NSPopoverPlacement.arrowHeight)
+        XCTAssertEqual(below.frame.maxY, anchor.minY + m, "the arrow tip touches the anchor's bottom edge; the shadow band is beyond it")
+        XCTAssertEqual(below.frame.height, size.height + _NSPopoverPlacement.arrowHeight + 2 * m)
         XCTAssertEqual(below.frame.midX, anchor.midX, "centred on the anchor")
         XCTAssertEqual(below.arrowEdge, .maxY)
         XCTAssertEqual(below.arrowOffset, anchor.midX - below.frame.minX)
-        XCTAssertEqual(below.bodyRect, NSRect(x: 0, y: 0, width: 200, height: 100))
+        XCTAssertEqual(below.bodyRect, NSRect(x: m, y: m, width: 200, height: 100))
+        let flush = _NSPopoverPlacement.compute(anchor: anchor, contentSize: size, preferredSide: .minY, screen: screen, shadowMargin: 0)
+        XCTAssertEqual(flush.frame.maxY, anchor.minY, "no band where the window system has no transparency")
+        XCTAssertEqual(flush.bodyRect, NSRect(x: 0, y: 0, width: 200, height: 100))
 
         // Near the bottom of the screen there is no room below: it flips above.
         let low = NSRect(x: 400, y: 30, width: 80, height: 24)
         let flipped = _NSPopoverPlacement.compute(anchor: low, contentSize: size, preferredSide: .minY, screen: screen)
         XCTAssertEqual(flipped.side, .maxY)
-        XCTAssertEqual(flipped.frame.minY, low.maxY)
+        XCTAssertEqual(flipped.frame.minY, low.maxY - m)
         XCTAssertEqual(flipped.arrowEdge, .minY)
-        XCTAssertEqual(flipped.bodyRect.minY, _NSPopoverPlacement.arrowHeight)
+        XCTAssertEqual(flipped.bodyRect.minY, _NSPopoverPlacement.arrowHeight + m)
 
         // No room above or below (a tall popover): it goes beside the anchor, clamped to the screen.
         let tall = NSSize(width: 200, height: 700)
         let squeezed = _NSPopoverPlacement.compute(anchor: anchor, contentSize: tall, preferredSide: .maxY, screen: screen)
         XCTAssertEqual(squeezed.side, .minX, "neither above nor below fits; the left does")
-        XCTAssertEqual(squeezed.frame.maxX, anchor.minX)
+        XCTAssertEqual(squeezed.frame.maxX, anchor.minX + m)
         XCTAssertGreaterThanOrEqual(squeezed.frame.minY, screen.minY, "clamped onto the screen")
         // Nothing fits at all: the side with the most room, clamped.
         let huge = NSSize(width: 900, height: 700)
@@ -160,26 +164,26 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
         // Beside the anchor: the right side, flipping to the left at the screen's right edge.
         let right = _NSPopoverPlacement.compute(anchor: anchor, contentSize: size, preferredSide: .maxX, screen: screen)
         XCTAssertEqual(right.side, .maxX)
-        XCTAssertEqual(right.frame.minX, anchor.maxX)
+        XCTAssertEqual(right.frame.minX, anchor.maxX - m)
         XCTAssertEqual(right.arrowEdge, .minX)
-        XCTAssertEqual(right.bodyRect.minX, _NSPopoverPlacement.arrowHeight)
+        XCTAssertEqual(right.bodyRect.minX, _NSPopoverPlacement.arrowHeight + m)
         let edgeAnchor = NSRect(x: 900, y: 400, width: 80, height: 24)
         let left = _NSPopoverPlacement.compute(anchor: edgeAnchor, contentSize: size, preferredSide: .maxX, screen: screen)
         XCTAssertEqual(left.side, .minX)
-        XCTAssertEqual(left.frame.maxX, edgeAnchor.minX)
+        XCTAssertEqual(left.frame.maxX, edgeAnchor.minX + m)
     }
 
     func testPlacementSlidesAlongTheEdgeAndKeepsTheArrowOverTheAnchor() {
         let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
-        let anchor = NSRect(x: 950, y: 400, width: 40, height: 24)       // near the right edge
+        let anchor = NSRect(x: 940, y: 400, width: 40, height: 24)       // near the right edge
         let p = _NSPopoverPlacement.compute(anchor: anchor, contentSize: NSSize(width: 300, height: 100), preferredSide: .minY, screen: screen)
         XCTAssertEqual(p.side, .minY)
-        XCTAssertEqual(p.frame.maxX, screen.maxX, "slid left to stay on screen")
+        XCTAssertEqual(p.frame.maxX, screen.maxX, "slid left to stay on screen, shadow band included")
         XCTAssertEqual(p.arrowOffset, anchor.midX - p.frame.minX, "the arrow still points at the anchor")
         // An anchor hanging off the screen: the arrow stops short of the rounded corner.
         let off = NSRect(x: 995, y: 400, width: 40, height: 24)
         let q = _NSPopoverPlacement.compute(anchor: off, contentSize: NSSize(width: 300, height: 100), preferredSide: .minY, screen: screen)
-        XCTAssertEqual(q.arrowOffset, q.frame.width - _NSPopoverPlacement.cornerRadius - _NSPopoverPlacement.arrowBase / 2)
+        XCTAssertEqual(q.arrowOffset, q.frame.width - _NSPopoverPlacement.shadowMargin - _NSPopoverPlacement.cornerRadius - _NSPopoverPlacement.arrowBase / 2)
     }
 
     // MARK: Showing
@@ -207,10 +211,12 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(pw.isKeyWindow, "the popover takes the keyboard")
             XCTAssertTrue(hostWindow(pw)?.sheetParent === hostWindow(w), "attached through the platform seam")
             let anchor = w.convertToScreen(button.convert(button.bounds, to: nil))
-            XCTAssertEqual(pw.frame.maxY, anchor.minY, "hangs under the button")
+            let m = _NSPopoverPlacement.shadowMargin
+            XCTAssertEqual(pw.frame.maxY, anchor.minY + m, "hangs under the button")
             XCTAssertEqual(pw.frame.midX, anchor.midX)
-            XCTAssertEqual(pw.frame.size, NSSize(width: 200, height: 100 + _NSPopoverPlacement.arrowHeight))
-            XCTAssertEqual(p.contentViewController!.view.frame, NSRect(x: 0, y: 0, width: 200, height: 100), "the content fills the body")
+            XCTAssertEqual(pw.frame.size, NSSize(width: 200 + 2 * m, height: 100 + _NSPopoverPlacement.arrowHeight + 2 * m))
+            XCTAssertEqual(p.contentViewController!.view.frame, NSRect(x: m, y: m, width: 200, height: 100), "the content fills the body")
+            XCTAssertFalse(pw.hasShadow, "the frame view draws the shadow in the band")
             XCTAssertTrue(p.contentViewController!.view.window === pw)
             XCTAssertEqual(pw.accessibilityTree().role, NSAccessibility.Role.popover.rawValue)
             XCTAssertEqual(log.events, ["note willShow", "delegate willShow", "note didShow", "delegate didShow"])
@@ -238,7 +244,7 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             p.show(relativeTo: v.bounds, of: v, preferredEdge: .maxY)
             let anchor = w.convertToScreen(v.convert(v.bounds, to: nil))
             XCTAssertEqual(p._placement?.side, .minY)
-            XCTAssertEqual(p._window!.frame.maxY, anchor.minY)
+            XCTAssertEqual(p._window!.frame.maxY, anchor.minY + _NSPopoverPlacement.shadowMargin)
             p.close()
             // At the bottom of the screen the same request flips above.
             let low = makeWindow(origin: NSPoint(x: 300, y: 0))
@@ -246,7 +252,7 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             low.contentView!.addSubview(lv)
             p.show(relativeTo: lv.bounds, of: lv, preferredEdge: .maxY)
             XCTAssertEqual(p._placement?.side, .maxY)
-            XCTAssertEqual(p._window!.frame.minY, low.convertToScreen(lv.convert(lv.bounds, to: nil)).maxY)
+            XCTAssertEqual(p._window!.frame.minY, low.convertToScreen(lv.convert(lv.bounds, to: nil)).maxY - _NSPopoverPlacement.shadowMargin)
             p.close()
             w.close(); low.close()
         }
@@ -264,9 +270,9 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             w.setFrameOrigin(NSPoint(x: 340, y: 330))
             XCTAssertEqual(p._window!.frame, before.offsetBy(dx: 40, dy: 30), "moved with the parent")
             p.contentSize = NSSize(width: 240, height: 60)
-            XCTAssertEqual(p._window!.frame.size, NSSize(width: 240, height: 60 + _NSPopoverPlacement.arrowHeight))
+            XCTAssertEqual(p._window!.frame.size, NSSize(width: 240 + 2 * _NSPopoverPlacement.shadowMargin, height: 60 + _NSPopoverPlacement.arrowHeight + 2 * _NSPopoverPlacement.shadowMargin))
             XCTAssertEqual(p.contentViewController!.view.frame.size, NSSize(width: 240, height: 60))
-            XCTAssertEqual(p._window!.frame.minY, w.convertToScreen(v.convert(v.bounds, to: nil)).maxY, "still on the anchor")
+            XCTAssertEqual(p._window!.frame.minY, w.convertToScreen(v.convert(v.bounds, to: nil)).maxY - _NSPopoverPlacement.shadowMargin, "still on the anchor")
             // The parent closing closes the popover.
             let log = Log()
             let o = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: p, queue: nil) { _ in log.add("closed") }
@@ -290,19 +296,25 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             let placement = p._placement!
             XCTAssertEqual(placement.arrowEdge, .minY)
             let tipX = Int(placement.arrowOffset)
-            // Inside the arrow, just above its tip: painted. Beside the arrow at the same height: clear.
-            let inArrow = pixel(pw, x: tipX, y: 3)
-            let besideArrow = pixel(pw, x: tipX + 30, y: 3)
+            let m = Int(_NSPopoverPlacement.shadowMargin)
+            // Inside the arrow, just above its tip: painted. Beside the arrow at the same height:
+            // only the soft shadow (faint, never solid). The band's outer corner: clear.
+            let inArrow = pixel(pw, x: tipX, y: m + 3)
+            let besideArrow = pixel(pw, x: tipX + 30, y: m + 3)
             let inBody = pixel(pw, x: 100, y: 60)
             let corner = pixel(pw, x: 0, y: Int(pw.frame.height) - 1)
+            let bodyCorner = pixel(pw, x: m, y: Int(pw.frame.height) - 1 - m)
             XCTAssertEqual(inArrow?.a, 255)
             XCTAssertEqual(inBody?.a, 255)
-            XCTAssertEqual(besideArrow?.a, 0, "transparent around the arrow")
-            XCTAssertEqual(corner?.a, 0, "transparent rounded corner")
+            XCTAssertLessThan(besideArrow?.a ?? 255, 64, "around the arrow only the shadow, and faint")
+            XCTAssertEqual(corner?.a, 0, "transparent outer corner of the shadow band")
+            XCTAssertLessThan(bodyCorner?.a ?? 255, 64, "the body's rounded corner is cut away")
+            let farBelow = pixel(pw, x: 100, y: 1)
+            XCTAssertLessThan(farBelow?.a ?? 255, 24, "the shadow fades out before the band's edge")
             // Where the platform shows no transparency the surround is the parent's background.
             pw.frameView.opaqueBacking = NSColor.systemRed
             pw.display()
-            let backing = pixel(pw, x: tipX + 30, y: 3)
+            let backing = pixel(pw, x: tipX + 30, y: m + 3)
             XCTAssertEqual(backing?.a, 255)
             XCTAssertGreaterThan(backing?.r ?? 0, 200)
             p.close()
@@ -725,7 +737,7 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             let pw = try! XCTUnwrap(p._window)
             XCTAssertTrue(pw.parent === w)
             let anchor = w.convertToScreen(open.convert(open.bounds, to: nil))
-            XCTAssertEqual(pw.frame.maxY, anchor.minY, "arrowEdge .top: the popover hangs below the button")
+            XCTAssertEqual(pw.frame.maxY, anchor.minY + _NSPopoverPlacement.shadowMargin, "arrowEdge .top: the popover hangs below the button")
             XCTAssertTrue(all(pw.contentView!).compactMap { ($0 as? _TextView)?.storage.string }.contains("Popover body"))
             all(pw.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Done" }?.performClick(nil)
             h.layoutSubtreeIfNeeded()

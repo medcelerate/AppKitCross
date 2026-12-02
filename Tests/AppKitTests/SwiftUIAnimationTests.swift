@@ -324,3 +324,85 @@ final class SwiftUIDisplaySettlesTests: XCTestCase, @unchecked Sendable {
     }
 }
 
+
+// MARK: Transaction scope (Sibyl PC round, 2026-12-02: the meter's peak line jumped)
+
+@Observable @MainActor private final class _MeterAndLog {
+    var peak: CGFloat = 0.2
+    var lines: [String] = ["a"]
+}
+
+/// A level meter's peak line beside a log that scrolls under `withAnimation`: Sibyl's main
+/// window, where every new transcript line is scrolled to under a spring. Two views, each
+/// observing its own part of the model, as there.
+private struct _Meter: View {
+    let model: _MeterAndLog
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Color.gray.frame(width: 100, height: 6)
+            Color.green.frame(width: 2, height: 6).offset(x: model.peak * 100).id("peak")
+        }
+        .frame(width: 100)
+    }
+}
+private struct _Log: View {
+    let model: _MeterAndLog
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(model.lines, id: \.self) { Text($0).frame(height: 20) }
+            Color.clear.frame(width: 100, height: 1).opacity(model.lines.count > 1 ? 1 : 0).id("marker")
+        }
+    }
+}
+private struct _MeterBesideLog: View {
+    let model: _MeterAndLog
+    var body: some View {
+        HStack(spacing: 0) { _Meter(model: model); _Log(model: model) }
+    }
+}
+
+extension SwiftUIAnimationTests {
+    /// The `_DecorationPrimitive` node (offset, opacity) under the `.id(id)` wrapper.
+    @MainActor private func decorationNode(for id: String, in h: NSView) -> _ViewNode {
+        let root = (h as! NSHostingView<_MeterBesideLog>).hostingRoot as! _ViewRoot
+        var n = root.firstNode { $0.box.id == AnyHashable(id) }!
+        while !(n.primitive is _DecorationPrimitive) { n = n.children[0] }
+        return n
+    }
+
+    func testWithAnimationElsewhereDoesNotAnimateAnUnrelatedChange() {
+        MainActor.assumeIsolated {
+            var clock: CFTimeInterval = 100
+            let saved = CARuntime.now
+            CARuntime.now = { clock }
+            defer { CARuntime.now = saved }
+            let model = _MeterAndLog()
+            let (w, h) = host(_MeterBesideLog(model: model), width: 300, height: 100)
+            let peak = decorationNode(for: "peak", in: h)
+            XCTAssertEqual(peak.presentation.offset.width, 20, accuracy: 0.01)
+
+            // In one pass: the log appends under a slow spring, the meter's peak falls plainly.
+            model.peak = 0.1
+            withAnimation(.spring(response: 2, dampingFraction: 0.3)) { model.lines.append("b") }
+            h.layoutSubtreeIfNeeded()
+            XCTAssertEqual(peak.presentation.offset.width, 10, accuracy: 0.01, "the peak line lands at once: the transaction was the log's, not the meter's")
+            XCTAssertTrue(peak.runningAnimations.isEmpty)
+            let marker = decorationNode(for: "marker", in: h)
+            XCTAssertFalse(marker.runningAnimations.isEmpty, "the log's own change animates under the spring")
+
+            // A running animation of the peak (its own `withAnimation`) ends when the next
+            // plain change lands.
+            withAnimation(.linear(duration: 1)) { model.peak = 0.9 }
+            h.layoutSubtreeIfNeeded()
+            XCTAssertFalse(peak.runningAnimations.isEmpty)
+            clock += 0.25
+            CARuntime.tick()
+            XCTAssertEqual(peak.presentation.offset.width, 30, accuracy: 1)
+            model.peak = 0.5
+            h.layoutSubtreeIfNeeded()
+            XCTAssertEqual(peak.presentation.offset.width, 50, accuracy: 0.01, "a plain change cancels the animation and lands")
+            XCTAssertTrue(peak.runningAnimations.isEmpty)
+            w.close()
+        }
+    }
+}

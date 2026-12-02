@@ -2116,13 +2116,18 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
     public init<V: BinaryFloatingPoint>(_ title: String, value: V?, total: V = 1) where Label == Text, CurrentValueLabel == EmptyView {
         self.value = value.map { Double($0) }; self.total = Double(total); label = Text(title); currentValueLabel = nil
     }
+    @Environment(\.progressViewStyle) private var style
+    /// Automatic style, as on macOS: a value makes a linear bar with its label above it; no
+    /// value makes a spinner with the label beneath, both centred (a window's "Loading…").
+    private var spins: Bool { style == .circular || (style == .automatic && value == nil) }
     public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let label { label }
+        VStack(alignment: spins ? .center : .leading, spacing: spins ? 8 : 4) {
+            if let label, !spins { label }
             // The indicator is an AXProgressIndicator (UIA ProgressBar, AT-SPI progress bar)
             // with the value in 0...total and the label as its name; an indeterminate
             // one (an AXBusyIndicator when circular) has no value.
-            _ProgressIndicator(value: value, total: total, label: (label as? Text)?._string)
+            _ProgressIndicator(value: value, total: total, label: (label as? Text)?._string, spins: spins)
+            if let label, spins { label }
             if let currentValueLabel { currentValueLabel.font(.caption) }
         }
     }
@@ -2135,7 +2140,8 @@ struct _ProgressIndicator: View, _PrimitiveView {
     let value: Double?
     let total: Double
     let label: String?
-    func _makePrimitive(node: _ViewNode) -> _Primitive { _ProgressPrimitive(value: value, total: total, label: label) }
+    let spins: Bool
+    func _makePrimitive(node: _ViewNode) -> _Primitive { _ProgressPrimitive(value: value, total: total, label: label, spins: spins) }
 }
 
 @MainActor
@@ -2143,8 +2149,9 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     var value: Double?
     var total: Double
     var label: String?
-    init(value: Double?, total: Double, label: String?) {
-        self.value = value; self.total = total; self.label = label
+    var spins: Bool
+    init(value: Double?, total: Double, label: String?, spins: Bool) {
+        self.value = value; self.total = total; self.label = label; self.spins = spins
         let p = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 160, height: 20))
         p.minValue = 0
         p.maxValue = max(total, 0.0001)
@@ -2154,7 +2161,7 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     override func update(from other: _Primitive) {
         super.update(from: other)
         guard let o = other as? _ProgressPrimitive else { return }
-        value = o.value; total = o.total
+        value = o.value; total = o.total; spins = o.spins
         if o.label != label {
             // Only the label this primitive set is replaced; an `.accessibilityLabel` modifier
             // above re-applies its own after the update.
@@ -2166,8 +2173,7 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     override func attach(to node: _ViewNode) { super.attach(to: node); apply() }
     override func detach() { control.stopAnimation(nil); super.detach() }
     private func apply() {
-        let circular = node?.environment.progressViewStyle == .circular
-        let style: NSProgressIndicator.Style = circular ? .spinning : .bar
+        let style: NSProgressIndicator.Style = spins ? .spinning : .bar
         if control.style != style { control.style = style }
         control.maxValue = max(total, 0.0001)
         if let v = value {

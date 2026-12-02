@@ -148,7 +148,10 @@ final class _ListView: NSView, NSSelectorHandling {
     var sidebar = false
     /// The window became or stopped being key (the selection's emphasis follows it).
     var onKeyChange: (() -> Void)?
+    /// The enclosing clip view scrolled (rows not yet realized may have come into range).
+    var onScroll: (() -> Void)?
     private var keyObservers: [NSObjectProtocol] = []
+    private var scrollObserver: NSObjectProtocol?
     var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
     var onArrow: ((Int, Bool) -> Void)?       // delta, extend
     var onSelectAll: (() -> Void)?
@@ -245,8 +248,17 @@ final class _ListView: NSView, NSSelectorHandling {
     /// The sidebar selection of a row: inset 10 points from the column's sides, as macOS's.
     static func sidebarSelectionRect(_ row: CGRect) -> CGRect { row.insetBy(dx: 10, dy: 0) }
 
+    /// Listens to the enclosing clip view (the list sits in the scroll primitive's document
+    /// container, not in the clip view itself).
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let o = scrollObserver { NotificationCenter.default.removeObserver(o); scrollObserver = nil }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onScroll?() }
+            }
+        }
         for o in keyObservers { NotificationCenter.default.removeObserver(o) }
         keyObservers = []
         guard let window else { return }
@@ -310,6 +322,66 @@ final class _ListRowsPrimitive: _Primitive {
     private var supplementary: Set<Int> = []
     private var anchor: Int?
 
+    // MARK: Lazy rows
+
+    /// Per row (by node), its frame in the document view's coordinates from the last
+    /// placement, deferred rows at their estimated height.
+    private var lastRowFrames: [ObjectIdentifier: CGRect] = [:]
+    /// The height a row not yet realized is given: the mean of the realized rows.
+    private(set) var estimatedRowHeight: CGFloat = 24
+    private var hasDeferredRows = false
+    /// Rows deferred, then realized, since the primitive was made (tests).
+    private(set) var realizedCount = 0
+
+    /// Where rows are realized, in the document view's coordinates: the visible rows and
+    /// two screens (at least 1200 points) above and below them, so a scroll's first frames
+    /// have rows ready and a list of a few dozen rows is realized whole, as before.
+    private var realizationBand: ClosedRange<CGFloat> {
+        let visible = view.visibleRect
+        let height = visible.height > 0 ? visible.height : 800
+        let top = visible.height > 0 ? visible.minY : 0
+        let margin = max(2 * height, 1200)
+        return (top - margin)...(top + height + margin)
+    }
+    private func inBand(top: CGFloat, bottom: CGFloat) -> Bool {
+        let band = realizationBand
+        return bottom >= band.lowerBound && top <= band.upperBound
+    }
+    /// The `ForEach` asks, element by element in order: a row placed before is judged by its
+    /// frame, a new one by the running estimate `cursor` (its bottom edge is left there).
+    func shouldRealize(_ node: _ViewNode, cursor: inout CGFloat) -> Bool {
+        let top: CGFloat, bottom: CGFloat
+        if let f = lastRowFrames[ObjectIdentifier(node)] { top = f.minY; bottom = f.maxY }
+        else { top = cursor; bottom = cursor + estimatedRowHeight }
+        cursor = bottom
+        return inBand(top: top, bottom: bottom)
+    }
+    /// A deferred row's estimated frame in host coordinates (`scrollTo` on its id).
+    func estimatedFrame(of row: _ViewNode, listNode: _ViewNode) -> CGRect? {
+        guard let f = lastRowFrames[ObjectIdentifier(row)] else { return nil }
+        return f.offsetBy(dx: listNode.frame.minX, dy: listNode.frame.minY)
+    }
+    /// Realizes a deferred row when its slot `top..<top + estimate` is in the band; true when
+    /// the row has a body to measure.
+    private func realizeIfNeeded(_ row: _ViewNode, top: CGFloat) -> Bool {
+        guard row.isDeferred else { return true }
+        guard inBand(top: top, bottom: top + estimatedRowHeight) else { return false }
+        row.realize()
+        realizedCount += 1
+        return true
+    }
+    /// The clip view scrolled: when deferred rows came into the band, the list measures
+    /// and places again (their bodies run in that pass).
+    private func scrolled() {
+        guard hasDeferredRows, let node else { return }
+        for r in rowNodes where r.isDeferred {
+            if let f = lastRowFrames[ObjectIdentifier(r)], inBand(top: f.minY, bottom: f.maxY) {
+                node.invalidateMeasurement()
+                return
+            }
+        }
+    }
+
     init(content: _AnyViewBox, selection: _ListSelection?, rowInset: CGFloat, rowPadding: CGFloat, sidebar: Bool = false) {
         self.selection = selection
         self.rowInset = rowInset
@@ -318,6 +390,7 @@ final class _ListRowsPrimitive: _Primitive {
         super.init()
         view.sidebar = sidebar
         view.onKeyChange = { [weak self] in self?.refreshHighlight() }
+        view.onScroll = { [weak self] in self?.scrolled() }
         children = [content]
         wireView()
     }
@@ -369,7 +442,7 @@ final class _ListRowsPrimitive: _Primitive {
         for (i, c) in node.children.enumerated() {
             var inner = context
             if node.primitive is _ForEachPrimitive, context.actions != nil || context.move != nil, context.offset == nil { inner.offset = i }
-            if c.box.value is _MetadataView { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
+            if c.box.value is _MetadataView || c.isDeferred { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
             if c.box.value is EmptyView { continue }
             if let p = c.primitive, p.isLayoutTransparent {
                 if let actions = p as? _RowActionsPrimitive { inner.actions = actions; inner.offset = nil }
@@ -428,6 +501,10 @@ final class _ListRowsPrimitive: _Primitive {
         // answer infinity and make the list infinitely wide.
         let rowWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
         for (i, r) in rows(node).enumerated() {
+            if !realizeIfNeeded(r, top: height) {
+                height += estimatedRowHeight
+                continue
+            }
             if _ListRowDecorationPrimitive.traits(of: r) != nil {
                 // A decorated row (listRowInsets/Background/Separator) insets itself.
                 let s = r.sizeThatFits(ProposedViewSize(width: rowWidth, height: nil))
@@ -455,13 +532,27 @@ final class _ListRowsPrimitive: _Primitive {
         // A header or footer's value is the row object itself: no selection ever holds it.
         rowValues = nodes.enumerated().map { supplementary.contains($0) ? AnyHashable(ObjectIdentifier($1)) : value(of: $1, index: $0) }
         var hiddenAbove: Set<Int> = [], hiddenBelow: Set<Int> = []
+        var rowFrames: [ObjectIdentifier: CGRect] = [:]
+        var realizedHeights: CGFloat = 0, realizedRows = 0
+        var deferredRows = false
         for (i, r) in nodes.enumerated() {
+            if !realizeIfNeeded(r, top: y - rect.minY) {
+                // Not near the visible rows: an estimated slot, with its separator; the row
+                // itself has nothing to place until it is realized.
+                let slot = CGRect(x: 0, y: y - rect.minY, width: rect.width, height: estimatedRowHeight)
+                frames.append(slot)
+                rowFrames[ObjectIdentifier(r)] = slot
+                deferredRows = true
+                y += estimatedRowHeight
+                continue
+            }
             if let traits = _ListRowDecorationPrimitive.traits(of: r) {
                 if traits.separatorHidden.contains(.top) { hiddenAbove.insert(i) }
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
                 let s = r.sizeThatFits(ProposedViewSize(width: rect.width, height: nil))
                 r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: s.height).integralIfNeeded)
                 frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: s.height))
+                rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
                 y += s.height + 1
                 continue
             }
@@ -475,8 +566,13 @@ final class _ListRowsPrimitive: _Primitive {
             let x = node.environment.layoutDirection == .rightToLeft ? rect.maxX - m.trailing - w : rect.minX + m.leading
             r.place(in: CGRect(x: x, y: y + m.top, width: w, height: s.height).integralIfNeeded)
             frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: rowHeight))
+            rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
+            if !supplementary.contains(i) { realizedHeights += rowHeight + m.gap; realizedRows += 1 }
             y += rowHeight + m.gap
         }
+        lastRowFrames = rowFrames
+        hasDeferredRows = deferredRows
+        if realizedRows > 0 { estimatedRowHeight = (realizedHeights / CGFloat(realizedRows)).rounded() }
         // The rows' separators and selection repaint only when they moved or changed.
         if view.rowFrames != frames || view.hiddenSeparatorsAbove != hiddenAbove || view.hiddenSeparatorsBelow != hiddenBelow {
             // Only the rows that moved, changed size or gained or lost a separator: a line

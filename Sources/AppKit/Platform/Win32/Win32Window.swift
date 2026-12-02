@@ -571,6 +571,20 @@ final class Win32Window: PlatformWindow {
     /// `Win32WindowPolicy.showCommand`).
     func show() {
         guard let hwnd else { return }
+        // A window shown before its first frame is presented is composed by DWM for a frame
+        // with nothing of ours in it: on a shadow-framed (WS_THICKFRAME) pop-up the frame's
+        // default fill, a white rectangle the size of the menu, flashed before the menu
+        // appeared. The first frame is drawn and presented while the window is still hidden,
+        // so what DWM shows first is the menu.
+        if !IsWindowVisible(hwnd), owner != nil {
+            var client = RECT()
+            GetClientRect(hwnd, &client)
+            if client.right > client.left, client.bottom > client.top {
+                if NSView._traceInvalidation { NSView._trace("win32 window '\(_title)' presents its first frame before it is shown") }
+                paint(pixels: client)
+                ValidateRect(hwnd, nil)
+            }
+        }
         ShowWindow(hwnd, Win32WindowPolicy.showCommand)
         // SW_SHOWNA leaves an already visible window where it is in the z-order.
         SetWindowPos(hwnd, nil /* HWND_TOP */, 0, 0, 0, 0, UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
@@ -778,13 +792,21 @@ final class Win32Window: PlatformWindow {
         fputs("[dxgi-debug] live DXGI/D3D objects \(when): \(lines < 0 ? "debug layer unavailable" : "\(lines)")\n", stderr)
     }
 
+    /// WM_PAINT: the update region Windows reports, between BeginPaint and EndPaint.
     private func paint() {
         guard let hwnd else { return }
-        let traceStart = Win32PaintStats.begin()
-        defer { Win32PaintStats.end(traceStart, window: owner) }
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
+        paint(pixels: ps.rcPaint)
+    }
+
+    /// Draws and presents the client pixels in `rcPaint` (top-down device pixels).
+    private func paint(pixels rcPaint: RECT) {
+        let traceStart = Win32PaintStats.begin()
+        defer { Win32PaintStats.end(traceStart, window: owner) }
+        var ps = PAINTSTRUCT()
+        ps.rcPaint = rcPaint
         guard let rt = ensureRenderTarget(), let factory = backend.d2dFactory else { return }
         // A hosted scene whose visual tree went with a discarded target is rebuilt on the
         // new one (device loss, a chrome change) before the frame it sits on is drawn.

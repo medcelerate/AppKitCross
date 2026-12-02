@@ -27,6 +27,15 @@ extension _ViewNode {
     /// `.id` wrapper) that layout passes through, the union of its laid-out leaves.
     var _laidOutFrame: CGRect? {
         if hasLaidOut { return frame }
+        // A list row not yet realized: where the list estimates it (the scroll lands near
+        // it, the row runs in the pass that follows, and `scrollTo` scrolls again).
+        if isDeferred {
+            var p = parent
+            while let n = p {
+                if let list = n.primitive as? _ListRowsPrimitive { return list.estimatedFrame(of: self, listNode: n) }
+                p = n.parent
+            }
+        }
         let frames = children.compactMap(\._laidOutFrame)
         guard let first = frames.first else { return nil }
         return frames.dropFirst().reduce(first) { $0.union($1) }
