@@ -87,9 +87,16 @@ public protocol NSHostingRoot: AnyObject {
     func handle(_ event: NSEvent) -> Bool
     /// The hit-tested responder for a point (host view coordinates), if the root manages its own.
     func responder(at point: NSPoint) -> NSResponder?
+    /// The host's window was shown or hidden (closed, ordered out, miniaturized), or the host
+    /// view left or joined a window. A root that drives frames (a display link for its
+    /// animations) stops them off screen and resumes them on return, as Core Animation does
+    /// for a layer tree (`CARuntime.resumeAnimations`): a closed window must not keep the
+    /// frame clock running.
+    func hostVisibilityDidChange(_ visible: Bool)
 }
 
 extension NSHostingRoot {
+    public func hostVisibilityDidChange(_ visible: Bool) {}
     public func environmentDidChange(_ environment: NSHostingEnvironment) {}
     public func draw(_ dirtyRect: NSRect, in context: NSGraphicsContext) {}
     public func handle(_ event: NSEvent) -> Bool { false }
@@ -233,6 +240,12 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
         }
         _refreshEnvironment()
         needsLayout = true
+        _root?.hostVisibilityDidChange(window?.isVisible == true)
+    }
+
+    override func _windowVisibilityDidChange(_ visible: Bool) {
+        super._windowVisibilityDidChange(visible)
+        _root?.hostVisibilityDidChange(visible)
     }
 
     open override func viewDidChangeBackingProperties() {

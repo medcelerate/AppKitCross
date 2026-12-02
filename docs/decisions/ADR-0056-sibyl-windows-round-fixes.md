@@ -129,6 +129,27 @@ window, no sort), `CombinedTranscriptView` copies the window and re-runs its `Fo
 per change, which the deferred rows now make cheap; `TranscriptRow` styles its attributed
 string only when realized.
 
+### A closed window kept its frame clock running (CI after round 3)
+
+The round-3 head was red on Linux and Windows: `SwiftUIDisplaySettlesTests` found
+`CARuntime.hasPendingWork` true before it animated anything (`roots 0 links 1`). The link
+belonged to the hosting root of a test earlier in the suite that closed its window with a
+two-second spring still running: a `_ViewRoot` stopped its display link only when its
+animations finished, so a window closed mid-animation kept the link `isRunning` for as long
+as the root lived, and whether anything ticked it before the settle test ran depended on
+the tests in between (the Mac suite and the lavapipe job happened to stay green; the round-3
+commit itself changed nothing in this path).
+
+Now a hosting root hears when its host leaves or returns to the screen
+(`NSHostingRoot.hostVisibilityDidChange`, from `NSHostingView` on the window's
+visibility change and on a window move): off screen it invalidates its display link and
+keeps the animations' state; on return it starts the link again when any node still
+animates, as `CARuntime.resumeAnimations` does for a layer tree. `detach()` invalidates
+the link too. Beyond the tests this is the Windows behaviour one wants: a popover or sheet
+closed mid-fade no longer keeps the frame timer and its surface commits going. Test:
+`testAClosedWindowStopsTheRootsDisplayLink`; the settle assertions now print
+`_pendingWorkDescription` when they fail.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug

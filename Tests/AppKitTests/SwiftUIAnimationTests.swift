@@ -267,7 +267,7 @@ final class SwiftUIDisplaySettlesTests: XCTestCase, @unchecked Sendable {
             let painted = platform.paintCount
             for _ in 0..<3 { w.displayIfNeeded(); h.layoutSubtreeIfNeeded() }
             XCTAssertEqual(platform.paintCount, painted, "a settled window does not repaint")
-            XCTAssertFalse(CARuntime.hasPendingWork)
+            XCTAssertFalse(CARuntime.hasPendingWork, CARuntime._pendingWorkDescription)
             // Toggle with an animation: frames run while it animates, then stop.
             allViews(h).compactMap { $0 as? NSButton }.first { $0.title == "Enabled" }?.performClick(nil)
             h.layoutSubtreeIfNeeded()
@@ -279,7 +279,7 @@ final class SwiftUIDisplaySettlesTests: XCTestCase, @unchecked Sendable {
                 w.displayIfNeeded()
             }
             XCTAssertFalse(root.isAnimating, "the display link stops once every animation has finished")
-            XCTAssertFalse(CARuntime.hasPendingWork)
+            XCTAssertFalse(CARuntime.hasPendingWork, CARuntime._pendingWorkDescription)
             let after = platform.paintCount
             for _ in 0..<3 { w.displayIfNeeded() }
             XCTAssertEqual(platform.paintCount, after)
@@ -403,6 +403,38 @@ extension SwiftUIAnimationTests {
             h.layoutSubtreeIfNeeded()
             XCTAssertEqual(peak.presentation.offset.width, 50, accuracy: 0.01, "a plain change cancels the animation and lands")
             XCTAssertTrue(peak.runningAnimations.isEmpty)
+            w.close()
+        }
+    }
+
+    /// A window closed mid-animation stops its root's display link (the frame clock with it)
+    /// and the animation resumes when the window shows again. Before, the link ran for as
+    /// long as the root lived: on Linux and Windows CI the spring the test above leaves
+    /// behind kept `CARuntime.hasPendingWork` true into the display-settles test.
+    func testAClosedWindowStopsTheRootsDisplayLink() {
+        MainActor.assumeIsolated {
+            var clock: CFTimeInterval = 100
+            let saved = CARuntime.now
+            CARuntime.now = { clock }
+            defer { CARuntime.now = saved }
+            let model = _MeterAndLog()
+            let (w, h) = host(_MeterBesideLog(model: model), width: 300, height: 100)
+            w.isReleasedWhenClosed = false
+            let root = h.hostingRoot as! _ViewRoot
+            withAnimation(.linear(duration: 2)) { model.peak = 0.9 }
+            h.layoutSubtreeIfNeeded()
+            XCTAssertTrue(root.isAnimating)
+            XCTAssertTrue(CARuntime.hasPendingWork)
+            w.close()
+            XCTAssertFalse(root.isAnimating, "off screen, the root asks for no frames")
+            XCTAssertFalse(CARuntime.hasPendingWork, CARuntime._pendingWorkDescription)
+            XCTAssertTrue(root.hasRunningAnimations, "the animation keeps its state")
+            w.makeKeyAndOrderFront(nil)
+            XCTAssertTrue(root.isAnimating, "and resumes on screen")
+            clock = 103
+            CARuntime.tick()
+            XCTAssertFalse(root.isAnimating, "finished")
+            XCTAssertFalse(root.hasRunningAnimations)
             w.close()
         }
     }

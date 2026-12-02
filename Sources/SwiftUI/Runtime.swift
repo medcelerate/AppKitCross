@@ -974,6 +974,31 @@ public final class _ViewRoot: NSHostingRoot {
         rootNode?.remove()
         rootNode = nil
         host = nil
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    /// Off screen (the window closed or ordered out, the host view removed) the display link
+    /// stops: the animations keep their state and resume, from where the clock then stands,
+    /// when the host shows again. Before, a window closed mid-animation kept its root's
+    /// link running for as long as the root lived, and the frame clock with it.
+    public func hostVisibilityDidChange(_ visible: Bool) {
+        if !visible {
+            displayLink?.invalidate()
+            displayLink = nil
+        } else if displayLink == nil, hasRunningAnimations {
+            animationsDidStart()
+        }
+    }
+
+    /// Whether any node of the tree still animates.
+    var hasRunningAnimations: Bool {
+        func visit(_ n: _ViewNode) -> Bool {
+            if !n.runningAnimations.isEmpty { return true }
+            return n.children.contains(where: visit) || n.exiting.contains(where: visit)
+                || (n.primitive?.extraNodes ?? []).contains(where: visit)
+        }
+        return rootNode.map(visit) ?? false
     }
 
     public func contentDidChange() {
