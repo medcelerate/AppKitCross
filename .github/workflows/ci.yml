@@ -57,9 +57,9 @@ jobs:
         working-directory: C:\a\AppKitCross
     steps:
       - uses: actions/checkout@v4
-      # Some windows-2022 VMs (since 2026-12-01) give a ReFS workspace volume, where LLVM's
+      # Some windows-2022 VMs (since 2026-12-01) appear to give a ReFS workspace volume, where LLVM's
       # rename-into-place fails and lld-link says "not supported" (docs/ci-windows-runner.md,
-      # ADR-0056). The job builds from a copy on C:, the NTFS system volume.
+      # ADR-0057). The job builds from a copy on C:, the NTFS system volume.
       - name: "Volume file systems and LLVM's rename-into-place (workspace volume, C:)"
         shell: pwsh
         working-directory: ${{ github.workspace }}
@@ -310,9 +310,9 @@ jobs:
         working-directory: C:\a\AppKitCross
     steps:
       - uses: actions/checkout@v4
-      # Some windows-2022 VMs (since 2026-12-01) give a ReFS workspace volume, where LLVM's
+      # Some windows-2022 VMs (since 2026-12-01) appear to give a ReFS workspace volume, where LLVM's
       # rename-into-place fails and lld-link says "not supported" (docs/ci-windows-runner.md,
-      # ADR-0056). The job builds from a copy on C:, the NTFS system volume.
+      # ADR-0057). The job builds from a copy on C:, the NTFS system volume.
       - name: "Volume file systems and LLVM's rename-into-place (workspace volume, C:)"
         shell: pwsh
         working-directory: ${{ github.workspace }}
