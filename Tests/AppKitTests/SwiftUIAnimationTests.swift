@@ -2,6 +2,7 @@
 // layout, animatable modifiers and transitions, driven by a fake clock through CARuntime.
 
 import XCTest
+import Observation
 @testable import AppKit
 @testable import SwiftUI
 import QuartzCore
