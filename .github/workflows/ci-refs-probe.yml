@@ -8,9 +8,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: windows-2022
     steps:
+      - uses: actions/checkout@v4
       - name: Probe
         shell: pwsh
         run: |
@@ -22,6 +23,9 @@ jobs:
           $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
           $parts += "TEMP=$env:TEMP"
           $parts += "WS=$env:GITHUB_WORKSPACE"
+          $r = pwsh -NoProfile -File tools/windows/posix-rename-probe.ps1 $env:RUNNER_TEMP\probe $env:TEMP\probe C:\a\probe
+          $r | ForEach-Object { Write-Host $_ }
+          $parts += ($r | Where-Object { $_ -notmatch '^::' })
           $line = $parts -join ' '
           Write-Host $line
           Write-Host "::notice title=volumes::$line"

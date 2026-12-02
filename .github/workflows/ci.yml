@@ -52,16 +52,25 @@ jobs:
     name: Windows build and tests
     # windows-latest ships VS 2026 (MSVC 14.5x), whose STL needs Clang 20; Swift 6.2's clang is older.
     runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: C:\a\AppKitCross
     steps:
       - uses: actions/checkout@v4
-      - name: Probe volume file systems (ReFS breaks LLVM's rename-into-place)
+      # Some windows-2022 VMs (since 2026-12-01) give a ReFS workspace volume, where LLVM's
+      # rename-into-place fails and lld-link says "not supported" (docs/ci-windows-runner.md,
+      # ADR-0056). The job builds from a copy on C:, the NTFS system volume.
+      - name: Volume file systems and LLVM's rename-into-place on D: and C:
         shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: pwsh -NoProfile -File tools/windows/posix-rename-probe.ps1 $env:RUNNER_TEMP\probe C:\a\probe
+      - name: Copy the checkout to C:\a\AppKitCross (NTFS)
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
         run: |
-          foreach ($v in @("C:", "D:")) { Write-Host "== $v"; fsutil fsinfo volumeinfo $v | Select-String "File System Name|Volume Name" }
-          Write-Host "TEMP=$env:TEMP"; Write-Host "TMP=$env:TMP"; Write-Host "GITHUB_WORKSPACE=$env:GITHUB_WORKSPACE"
-          $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
-          Write-Host "== TEMP volume $tv"; fsutil fsinfo volumeinfo $tv
-          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, Size, SizeRemaining
+          robocopy . C:\a\AppKitCross /MIR /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          exit 0
       - uses: compnerd/gha-setup-swift@main
         with:
           branch: swift-6.2-release
@@ -296,16 +305,25 @@ jobs:
   windows-release:
     name: Windows release build, tests, bundles and crash report
     runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: C:\a\AppKitCross
     steps:
       - uses: actions/checkout@v4
-      - name: Probe volume file systems (ReFS breaks LLVM's rename-into-place)
+      # Some windows-2022 VMs (since 2026-12-01) give a ReFS workspace volume, where LLVM's
+      # rename-into-place fails and lld-link says "not supported" (docs/ci-windows-runner.md,
+      # ADR-0056). The job builds from a copy on C:, the NTFS system volume.
+      - name: Volume file systems and LLVM's rename-into-place on D: and C:
         shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: pwsh -NoProfile -File tools/windows/posix-rename-probe.ps1 $env:RUNNER_TEMP\probe C:\a\probe
+      - name: Copy the checkout to C:\a\AppKitCross (NTFS)
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
         run: |
-          foreach ($v in @("C:", "D:")) { Write-Host "== $v"; fsutil fsinfo volumeinfo $v | Select-String "File System Name|Volume Name" }
-          Write-Host "TEMP=$env:TEMP"; Write-Host "TMP=$env:TMP"; Write-Host "GITHUB_WORKSPACE=$env:GITHUB_WORKSPACE"
-          $tv = (Get-Item $env:TEMP).FullName.Substring(0, 2)
-          Write-Host "== TEMP volume $tv"; fsutil fsinfo volumeinfo $tv
-          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, Size, SizeRemaining
+          robocopy . C:\a\AppKitCross /MIR /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          exit 0
       - uses: compnerd/gha-setup-swift@main
         with:
           branch: swift-6.2-release
@@ -318,11 +336,11 @@ jobs:
         run: swift build -c release -j 1 -Xswiftc -g -Xswiftc -debug-info-format=codeview -Xlinker -debug
       - name: A dependent package (Examples/Dependent) with a plain swift build
         shell: bash
-        working-directory: Examples/Dependent
+        working-directory: C:\a\AppKitCross\Examples\Dependent
         run: swift build -j 1
       - name: Bundle the dependent package through the plugin it gets from AppKitCross
         shell: bash
-        working-directory: Examples/Dependent
+        working-directory: C:\a\AppKitCross\Examples\Dependent
         run: swift package -j 1 --allow-writing-to-package-directory bundle --product Dependent -c release --zip
       - name: Bundle MDVault and DailyTodo
         shell: bash
@@ -369,6 +387,6 @@ jobs:
         with:
           name: bundles-windows
           path: |
-            .build/bundle/*.zip
-            Examples/Dependent/.build/bundle/*.zip
+            C:/a/AppKitCross/.build/bundle/*.zip
+            C:/a/AppKitCross/Examples/Dependent/.build/bundle/*.zip
           retention-days: 14
