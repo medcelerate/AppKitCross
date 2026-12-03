@@ -142,6 +142,11 @@ void *cd2d_target_render_target(CD2DTarget *target);
 
 CD2DBrush *cd2d_brush_create(CD2DTarget *target, float r, float g, float b, float a);
 void cd2d_brush_set_color(CD2DBrush *brush, float r, float g, float b, float a);
+/// A linear gradient brush from (x0, y0) to (x1, y1) in the target's current transform
+/// space, extended (clamped) past both ends; `stops` is `count` × (r, g, b, a, position),
+/// positions ascending in 0...1; `opacity` multiplies the whole brush. NULL on failure.
+CD2DBrush *cd2d_brush_create_linear_gradient(CD2DTarget *target, const float *stops, int count,
+                                             float x0, float y0, float x1, float y1, float opacity);
 void cd2d_brush_release(CD2DBrush *brush);
 
 CD2DStrokeStyle *cd2d_stroke_style_create(CD2DFactory *factory, int cap, int join, float miterLimit,

@@ -516,24 +516,45 @@ import CoreText
     /// keeps its active title bar. (The application's active state is not what decides it:
     /// no backend reports app activation; a window of another app in front means no window
     /// of this one is key.)
-    internal var _appearsActive: Bool {
+    ///
+    /// Everything that draws by the window's activity reads this rather than
+    /// `isKeyWindow`: the chrome, the menu row, the hosting environment's
+    /// `controlActiveState`, emphasized table and SwiftUI list selections, effect views that
+    /// follow the window's state and the macOS control look's accents (ADR-0056 round 5).
+    public var _appearsActive: Bool {
         if _isKey { return true }
         if _childWindows.contains(where: { $0._isKey && $0.isVisible }) { return true }
         if let sheet = attachedSheet, sheet._isKey, sheet.isVisible { return true }
         return false
     }
-    /// A child window or sheet gained or lost the keyboard: the chrome that draws by
-    /// `_appearsActive` repaints (the band above the content, the buttons, the toolbar and
-    /// the menu row).
+    /// Posted (object: the window) when a child window or the attached sheet gained or lost
+    /// the keyboard, so `_appearsActive` may have changed while `isKeyWindow` did not: what
+    /// observes the key notifications for its look observes this too (hosting views
+    /// refresh `controlActiveState`, tables re-evaluate their emphasized selection).
+    internal static let _activeAppearanceDidChangeNotification = NSNotification.Name("_AppKitCrossWindowActiveAppearanceDidChange")
+    /// A child window or sheet gained or lost the keyboard: everything that draws by
+    /// `_appearsActive` repaints (the band above the content, the buttons, the toolbar, the
+    /// title bar accessories, the menu row, effect views that follow the window's state,
+    /// the macOS look's accents) and the observers of
+    /// `_activeAppearanceDidChangeNotification` (hosting environments, tables) re-evaluate.
     internal func _chromeActivityDidChange() {
         _ensureWindowButtons()
         _windowButtons?.needsDisplay = true
         _toolbarView?.needsDisplay = true
+        _accessoryHost?.needsDisplay = true
         _menuBarRow?.needsDisplay = true
         let content = _platformContentSize
         if frame.height > content.height {
             _platform?.setNeedsDisplay(NSRect(x: 0, y: content.height, width: frame.width, height: frame.height - content.height))
         }
+        if _NSControlStyle.macControls { _redisplayControlsForKeyChange() } else if let root = _contentView {
+            func mark(_ v: NSView) {
+                if let e = v as? NSVisualEffectView, e.state == .followsWindowActiveState { e.needsDisplay = true }
+                for s in v.subviews { mark(s) }
+            }
+            mark(root)
+        }
+        post(NSWindow._activeAppearanceDidChangeNotification)
     }
     private var _isClosing = false
     private var _windowNumber = 0

@@ -341,6 +341,35 @@ public final class CGContext {
         clip(to: rects.dropFirst().reduce(first) { $0.union($1) })
     }
 
+    /// - SeeAlso: https://developer.apple.com/documentation/coregraphics/cgcontext/drawlineargradient(_:start:end:options:)
+    /// One Cairo linear pattern over the clip; without the extend options the fill stops at
+    /// the start and end lines, as CoreGraphics' does.
+    public func drawLinearGradient(_ gradient: CGGradient, start: CGPoint, end: CGPoint, options: CGGradientDrawingOptions) {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let len = (dx * dx + dy * dy).squareRoot()
+        cairo_save(cairo)
+        defer { cairo_restore(cairo) }
+        cairo_translate(cairo, Double(start.x), Double(start.y))
+        if len > 1e-6 { cairo_rotate(cairo, Double(atan2(dy, dx))) }
+        var x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0
+        cairo_clip_extents(cairo, &x1, &y1, &x2, &y2)
+        let reach = (abs(x2 - x1) + abs(y2 - y1)) * 2 + Double(len) + 1
+        guard let pattern = cairo_pattern_create_linear(0, 0, Double(max(len, 1e-6)), 0) else { return }
+        defer { cairo_pattern_destroy(pattern) }
+        for (c, l) in zip(gradient.colors, gradient.locations) {
+            let (r, g, b, a) = c.rgba
+            cairo_pattern_add_color_stop_rgba(pattern, Double(l), Double(r), Double(g), Double(b), Double(a * state.alpha))
+        }
+        cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD)
+        let x0 = options.contains(.drawsBeforeStartLocation) ? -reach : 0
+        let xe = options.contains(.drawsAfterEndLocation) ? Double(len) + reach : Double(len)
+        guard xe > x0 else { return }
+        cairo_set_source(cairo, pattern)
+        cairo_new_path(cairo)
+        cairo_rectangle(cairo, x0, -reach, xe - x0, 2 * reach)
+        cairo_fill(cairo)
+    }
+
     public func clip(using rule: CGPathFillRule = .winding) {
         defer { currentPath = CGMutablePath() }
         loadPath(currentPath)

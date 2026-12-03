@@ -147,7 +147,7 @@ import QuartzCore
             _GlassRenderer.draw(spec, path: _glassPath, outline: outline, in: r, of: self)
         } else {
             // Today's look: the within-window tint of an effect view.
-            let active = window?.isKeyWindow ?? true
+            let active = window?._appearsActive ?? true
             NSColor.windowBackgroundColor.withAlphaComponent(active ? 0.75 : 0.9).setFill()
             _glassPath.fill()
         }
@@ -210,7 +210,7 @@ internal struct _GlassSpec {
     var active = true
 
     /// Whether `view`'s window is key (a view outside any window counts as active).
-    static func isActive(_ view: NSView) -> Bool { view.window?.isKeyWindow ?? true }
+    static func isActive(_ view: NSView) -> Bool { view.window?._appearsActive ?? true }
 
     /// A lens (`NSGlassEffectView`, a glass button): regular or clear, for the view's
     /// appearance and window state. Dark appearance forces the dark variant; light
@@ -799,7 +799,7 @@ internal enum _GlassRegistry {
     static func observeKeyChanges(of view: NSView) {
         guard !keyObserverInstalled else { return }
         keyObserverInstalled = true
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow._activeAppearanceDidChangeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
                 let window = note.object as? NSWindow
                 MainActor.assumeIsolated {

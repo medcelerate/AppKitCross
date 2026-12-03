@@ -189,7 +189,9 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
         env.displayScale = window?.backingScaleFactor ?? 1
         env.layoutDirection = userInterfaceLayoutDirection
         env.isKeyWindow = window?.isKeyWindow ?? false
-        env.controlActiveState = env.isKeyWindow ? .key : (window != nil ? .active : .inactive)
+        // The parent of a key popover or sheet keeps its key look (selections stay accented),
+        // as on macOS, where it stays main and draws active (ADR-0056 round 5).
+        env.controlActiveState = (window?._appearsActive ?? false) ? .key : (window != nil ? .active : .inactive)
         env.isDarkAppearance = effectiveAppearance.isDark      // the colour scheme the tree renders for
         _environment = env
         _root?.environmentDidChange(env)
@@ -236,7 +238,7 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
         for o in _keyObservers { NotificationCenter.default.removeObserver(o) }
         _keyObservers = []
         if let w = window {
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow._activeAppearanceDidChangeNotification] {
                 _keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: w, queue: nil) { [weak self] _ in
                     MainActor.assumeIsolated { self?._refreshEnvironment() }
                 })

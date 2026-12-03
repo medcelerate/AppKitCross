@@ -659,9 +659,14 @@ final class _ListRowsPrimitive: _Primitive {
         // The frame animation the row above is running, while it moves with the pack.
         var lead: _RunningAnimation?
         for (i, r) in nodes.enumerated() {
-            // A row this list never placed (inserted since the last pass): not a deferred
-            // row coming into the band, which has a slot frame and fills in where it is.
-            let isNew = lastRowFrames[ObjectIdentifier(r)] == nil && lastRowFrames[slotKey(of: r)] == nil && !r.hasLaidOut
+            // A row inserted in this layout and not placed yet: not a deferred row coming
+            // into the band, which has a slot frame and fills in where it is, nor a row
+            // realized again (its element was inserted long ago). Decided by the element's
+            // insertion, not by looking the node up in `lastRowFrames`: those keys are
+            // ObjectIdentifiers of last pass's nodes, and one freed since (a trimmed row's
+            // element) can come back as a new row's address, which then read as placed
+            // before and landed at its final frame while the rows above it slid.
+            let isNew = elementNode(of: r).insertedThisPass && !r.hasLaidOut
             defer { if !isNew { lead = Self.frameAnimation(in: r) } }
             if !realizeIfNeeded(r, top: y - rect.minY) {
                 // Not near the visible rows: its slot (estimated, or measured before it was
@@ -764,7 +769,7 @@ final class _ListRowsPrimitive: _Primitive {
     private func refreshHighlight() {
         let selected = selection?.get() ?? []
         let indices = Set(rowValues.indices.filter { selected.contains(rowValues[$0]) })
-        let emphasized = view.window?.isKeyWindow ?? true
+        let emphasized = view.window?._appearsActive ?? true
         if view.selectedRows != indices || view.emphasized != emphasized {
             view.selectedRows = indices
             view.emphasized = emphasized

@@ -1456,6 +1456,13 @@ final class Win32Window: PlatformWindow {
         return true
     }
 
+    /// The owner of a top-level window (`GW_OWNER`) as handle bits, 0 for none: the
+    /// owned-window frame policy walks owners with it.
+    private static func ownerHandle(_ window: Int) -> Int {
+        guard let h = HWND(bitPattern: window), let o = GetWindow(h, UINT(GW_OWNER)) else { return 0 }
+        return Int(bitPattern: o)
+    }
+
     // MARK: Window procedure
 
     fileprivate func handle(_ msg: UINT, _ wParam: WPARAM, _ lParam: LPARAM) -> LRESULT? {
@@ -1700,11 +1707,27 @@ final class Win32Window: PlatformWindow {
             guard drawsMenuBarItself else { return nil }
             return Win32DarkMenu.drawMenuBarItem(lParam, theme: Win32WindowPolicy.darkMenuBarTheme)
         case WM_NCPAINT, WM_NCACTIVATE:
-            // DefWindowProc paints the frame; the dark bar's underline goes over it.
-            guard let hwnd, drawsMenuBarItself else { return nil }
-            let result = DefWindowProcW(hwnd, msg, wParam, lParam)
-            Win32DarkMenu.paintUnderline(hwnd, theme: Win32WindowPolicy.darkMenuBarTheme)
+            // DefWindowProc paints the frame; the dark bar's underline goes over it. Losing
+            // the activation to a window it owns (its popover, its sheet), the window keeps
+            // its active frame, as the parent of a key popover does on macOS (ADR-0056 round 5).
+            guard let hwnd else { return nil }
+            let keepsActive = Int32(msg) == WM_NCACTIVATE && wParam == 0
+                && Win32WindowPolicy.nonClientActive(false, window: Int(bitPattern: hwnd), otherWindow: Int(lParam), ownerOf: Win32Window.ownerHandle)
+            guard drawsMenuBarItself || keepsActive else { return nil }
+            let result = DefWindowProcW(hwnd, msg, keepsActive ? 1 : wParam, lParam)
+            if drawsMenuBarItself { Win32DarkMenu.paintUnderline(hwnd, theme: Win32WindowPolicy.darkMenuBarTheme) }
             return result
+        case WM_ACTIVATE:
+            // An owned window (a popover, a sheet) activated: its owners draw their frames
+            // active; deactivated in favour of a window outside the family, inactive again.
+            // DefWindowProc still runs (it sets the focus).
+            guard let hwnd else { return nil }
+            let updates = Win32WindowPolicy.ownerFrameUpdates(window: Int(bitPattern: hwnd), activated: Win32WindowPolicy.activates(wParam: UInt(wParam)),
+                                                              newlyActive: Int(lParam), ownerOf: Win32Window.ownerHandle)
+            for u in updates {
+                if let o = HWND(bitPattern: u.owner) { _ = SendMessageW(o, UINT(WM_NCACTIVATE), u.active ? 1 : 0, 0) }
+            }
+            return nil
         case WM_SETTINGCHANGE:
             // The wheel settings may have changed (wParam is then SPI_SETWHEELSCROLLLINES or
             // SPI_SETWHEELSCROLLCHARS); re-reading both is cheap, so any change refreshes them.

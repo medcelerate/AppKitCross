@@ -42,11 +42,12 @@ enum _NSControlStyle {
         return false
     }
 
-    /// Whether a view's window is key (an accent colour greys out otherwise under the
-    /// macOS look). A view without a window, or one that is a sheet's parent, counts as active.
+    /// Whether a view's window looks key (an accent colour greys out otherwise under the
+    /// macOS look): key, or the parent of a key popover or sheet (`_appearsActive`). A view
+    /// without a window, or one that is a sheet's parent, counts as active.
     @MainActor static func isActive(_ view: NSView?) -> Bool {
         guard macControls, let w = view?.window else { return true }
-        return w.isKeyWindow || w.attachedSheet != nil
+        return w._appearsActive || w.attachedSheet != nil
     }
 
     /// The grey that replaces the accent colour in an inactive window under the macOS look.

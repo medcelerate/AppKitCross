@@ -51,6 +51,13 @@ private struct _LiveList: View {
     var next: Int
     init(_ n: Int) { lines = (0..<n).map { "Timeline row \($0)" }; next = n }
     func land() { lines.removeFirst(); lines.append("Timeline row \(next)"); next += 1 }
+    /// Two lines in one change (Sibyl's transcript when two segments arrive together):
+    /// two trimmed from the front, two appended, one animated pass.
+    func landPair() {
+        lines.removeFirst(2)
+        lines.append(contentsOf: ["Timeline row \(next)", "Timeline row \(next + 1)"])
+        next += 2
+    }
 }
 private struct _TrimmedList: View {
     let model: _TrimmedModel
@@ -230,6 +237,121 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
             XCTAssertGreaterThan(abs(mid!.minY - end.minY), 0.5, "mid-animation it is still on its way")
             XCTAssertGreaterThan(abs(mid!.minY - start!.minY), 0.5, "mid-animation it has moved")
             window.close()
+        }
+    }
+    // MARK: Two lines landing in one change (PC round 4 of ADR-0056)
+
+    /// Hosts a 12-row trimmed timeline and runs `script` with a clock the caller steps.
+    @MainActor private func withTrimmedList(_ script: (_TrimmedModel, NSHostingView<_TrimmedList>, HostWindow, _ advance: (CFTimeInterval) -> Void) -> Void) {
+        var clock: CFTimeInterval = 100
+        let saved = CARuntime.now
+        CARuntime.now = { clock }
+        defer { CARuntime.now = saved }
+        let model = _TrimmedModel(12)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let h = NSHostingView(rootView: _TrimmedList(model: model))
+        window.contentView = h
+        window.makeKeyAndOrderFront(nil)
+        let host = window._platformWindow as! HostWindow
+        settle(host)
+        script(model, h, host) { dt in clock += dt; CARuntime.tick(); self.settle(host) }
+        window.close()
+    }
+    /// Presented frames of the timeline rows' texts in the document view, by text.
+    @MainActor private func timelineFrames(_ h: NSView) -> [String: CGRect] {
+        let doc = scrollView(h).documentView!
+        var out: [String: CGRect] = [:]
+        for t in _views(h).compactMap({ $0 as? _TextView }) where t.storage.string.hasPrefix("Timeline row") {
+            out[t.storage.string] = t.convert(t.bounds, to: doc)
+        }
+        return out
+    }
+    /// Every live row is shown, no two overlap, and consecutive rows sit one pitch apart
+    /// (the pack moves as one: a new row neither covers the row above nor trails it).
+    @MainActor private func assertPack(_ model: _TrimmedModel, _ h: NSView, pitch: CGFloat, _ when: String,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        let f = timelineFrames(h)
+        let live = model.lines.compactMap { f[$0] }
+        XCTAssertEqual(live.count, model.lines.count, "every row is shown \(when)", file: file, line: line)
+        guard live.count == model.lines.count else { return }
+        for (i, a) in live.enumerated() {
+            for b in live[(i + 1)...] {
+                let x = a.intersection(b)
+                XCTAssertTrue(x.isNull || x.height <= 0.5 || x.width <= 0.5,
+                              "\(model.lines[i]) \(a) overlaps \(b) \(when)", file: file, line: line)
+            }
+        }
+        for i in 1..<live.count {
+            XCTAssertEqual(abs(live[i].minY - live[i - 1].minY), pitch, accuracy: 0.5,
+                           "\(model.lines[i]) is \(abs(live[i].minY - live[i - 1].minY)) pt from \(model.lines[i - 1]), not the pitch \(pitch), \(when)",
+                           file: file, line: line)
+        }
+    }
+
+    func testTwoRowsLandingInOneAnimatedPassSlideInWithTheRows() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            withTrimmedList { model, h, host, advance in
+                let before = timelineFrames(h)
+                let slots = model.lines.map { before[$0]! }
+                let pitch = abs(slots[1].minY - slots[0].minY)
+                XCTAssertGreaterThan(pitch, 4)
+                model.landPair()
+                settle(host)
+                let landed = Array(model.lines.suffix(2))
+                let start = timelineFrames(h)
+                assertPack(model, h, pitch: pitch, "as the pair lands")
+                var mid: [String: CGRect] = [:]
+                for step in 1...5 {
+                    advance(0.2)
+                    assertPack(model, h, pitch: pitch, "at \(Double(step) * 0.2)s")
+                    if step == 2 { mid = timelineFrames(h) }
+                }
+                advance(0.5)
+                assertPack(model, h, pitch: pitch, "after the animation")
+                let end = timelineFrames(h)
+                for (k, line) in landed.enumerated() {
+                    let slot = slots[slots.count - 2 + k]
+                    XCTAssertEqual(end[line]!.minY, slot.minY, accuracy: 0.5, "\(line) ends in the slot row \(10 + k) had")
+                    XCTAssertEqual(abs(start[line]!.minY - end[line]!.minY), 2 * pitch, accuracy: 0.5,
+                                   "\(line) starts two rows below its slot, with the pack")
+                    XCTAssertGreaterThan(abs(mid[line]!.minY - end[line]!.minY), 0.5, "\(line) is still on its way mid-animation")
+                    XCTAssertGreaterThan(abs(mid[line]!.minY - start[line]!.minY), 0.5, "\(line) has moved mid-animation")
+                }
+            }
+        }
+    }
+
+    func testAPairLandingWhileAnotherPairSlidesKeepsThePack() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            withTrimmedList { model, h, host, advance in
+                let before = timelineFrames(h)
+                let slots = model.lines.map { before[$0]! }
+                let pitch = abs(slots[1].minY - slots[0].minY)
+                model.landPair()
+                settle(host)
+                assertPack(model, h, pitch: pitch, "as the first pair lands")
+                advance(0.1)
+                assertPack(model, h, pitch: pitch, "at 0.1s")
+                advance(0.2)
+                assertPack(model, h, pitch: pitch, "at 0.3s")
+                // The second pair lands while the first is a third of the way in.
+                model.landPair()
+                settle(host)
+                let landed = Array(model.lines.suffix(4))
+                assertPack(model, h, pitch: pitch, "as the second pair lands")
+                for step in 1...6 {
+                    advance(0.2)
+                    assertPack(model, h, pitch: pitch, "\(Double(step) * 0.2)s after the second pair")
+                }
+                advance(1)
+                assertPack(model, h, pitch: pitch, "after the animations")
+                let end = timelineFrames(h)
+                for (k, line) in landed.enumerated() {
+                    XCTAssertEqual(end[line]!.minY, slots[slots.count - 4 + k].minY, accuracy: 0.5, "\(line) ends in the slot row \(8 + k) had")
+                }
+            }
         }
     }
 }

@@ -147,7 +147,7 @@ final class _NSTitlebarAccessoryHostView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard !paintedBands.isEmpty else { return }
         let dark = effectiveAppearance.isDark
-        let key = window?.isKeyWindow ?? true
+        let key = window?._appearsActive ?? true
         let fill: NSColor
         if key { fill = dark ? NSColor(white: 0.23, alpha: 1) : NSColor(white: 0.91, alpha: 1) }
         else { fill = dark ? NSColor(white: 0.18, alpha: 1) : NSColor(white: 0.96, alpha: 1) }

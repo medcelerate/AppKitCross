@@ -325,6 +325,103 @@ after a complete first frame looks like a new animation started by the reopened 
 (a height measured after the first layout, with the body anchored at the arrow), not a
 resumed one. Round 4 asks for the trace of that reopen.
 
+## Round 5: the memory is not the scene, the meter's gradient, the empty mask
+
+PC round 4 on 132e6d0 (release, `APPKITWIN_TRACE_FRAMES=1`): the wheel, End and Home, the
+popover's reopen settle (gone) and the toolbar under the popover passed. Still open: the
+process grew ~3.8 MB a line with the scene flat (454 nodes, 218 surfaces, 37 MB at 100,
+500 and 1,000 lines; the largest surface the window's back buffer; Clear All freed
+nothing); the UI thread stayed ~95 % busy with frame ticks of 14 ms at 60/s while the
+paints inside them took under 0.1 ms; silence still painted the two meter rects 48 times
+a second at 6.7 ms of Direct2D each (the Sibyl build had no `meter.level` threshold yet);
+a pair of lines landing together put the second at its final slot while the rows slid;
+End and Home each cost a 55 ms frame; the OS caption, the menu row and the sidebar
+selection greyed under the popover; and new on 132e6d0: with no signal the meters drew
+their whole gradient.
+
+### The empty mask (regression, 132e6d0)
+
+Round 4 made a one-shape `.mask` a `CAShapeLayer` clip. At level zero the capsule's path
+is empty, and `CGContext.clip()` with an empty path clips nothing on every backend we
+have: the Windows port's `clip(using:)` returned before clipping when `makeGeometry` gave
+no geometry, and Apple's CoreGraphics leaves the clip alone too (the host test showed the
+full fill at level 0 as well). The masked content then drew unmasked: the PC's meters at
+rest showed the full gradient. `CALayer._applyMask` now clips to the empty rect when the
+shape's path is empty, and the Windows `clip(using:)` does the same for a path with no
+geometry. Test: `testSimpleShapeMaskIsAClipPath` samples five points across the meter at
+level 0 (all under 0.05 alpha) besides the level-following cases.
+
+### The meter's gradient
+
+Each meter paint filled 256 one-pixel bands for its gradient (Direct2D: 256 brush colour
+changes and fills, 6.7 ms for two 192×44 rects). `CGContext.drawLinearGradient` now
+exists on the port's CoreGraphics: a `CGGradient` from colours and locations, drawn as a
+Direct2D linear-gradient brush (one `ID2D1LinearGradientBrush` per draw, gamma 2.2, the
+strip reaching the clip box when the options extend past the ends) and as a Cairo linear
+pattern on Linux; the SwiftUI gradient fill calls it on every platform, Apple's included,
+so the host draws what Windows draws. The mask primitive also no longer marks its
+container for display when its own layout runs (round 4's `didLayout` did, redrawing
+the gradient under a clip change that needed no redraw); the clip layer is kept across a
+body run that leaves the level alone. The hosting view still draws the hierarchy once for
+such a run (the host test's view count), left for the Sibyl-side threshold which stops the
+body running at all.
+
+### Where the 3.8 MB a line is not
+
+The scene trace refuted surfaces (flat 37 MB). The host probe of the port's own
+cross-platform core (900 appends into Sibyl's list shape, pinned clock, the frame tick
+driven by hand) shows a tick costing 2.3–3.3 ms flat from 200 to 1,000 lines and the
+process resident flat near 90 MB, about 15 KB a line. So neither the 14 ms ticks nor the
+3.8 MB a line come from the layout, the layer scene or the paint; they come from what
+only runs on the PC: Sibyl's own per-line work (whisper.cpp's per-segment buffers, the
+search index, the transcript writer), the Win32 backend (DirectWrite layouts and glyph
+caches, the UIA accessibility tree while an automation client such as the measuring tool
+is attached, the per-frame `WM_NULL` ping and the tick's own bookkeeping), or the
+allocator holding freed pages. Round 5 asks the PC for the split (heap against private
+data, and which region grows between 500 and 1,000 lines) and for a stack of the UI
+thread inside a tick; the host cannot measure either.
+
+### Two rows landing at once
+
+The second of two rows inserted in one pass was treated as a row the list had placed
+before: `isNew` looked the row's node up in last pass's frames by `ObjectIdentifier`, and
+an address freed since (a trimmed row's element) can come back as a new node's address,
+so the row landed at its final frame while the rows above slid; one frame over the
+previous last row, then a gap, then correct. `isNew` is now the element's own insertion
+mark (`insertedThisPass && !hasLaidOut`). The PC's failure did not reproduce on the host
+(the allocator differs), so this is the only platform-dependent path found, not a
+confirmed cause. Tests: `testTwoRowsLandingInOneAnimatedPassSlideInWithTheRows`,
+`testAPairLandingWhileAnotherPairSlidesKeepsThePack` (every frame: all rows shown, none
+overlapping, one pitch apart).
+
+### The caption, the menu row and the sidebar under the popover
+
+Round 4 moved the package-drawn chrome to `_appearsActive`; the PC still saw the OS
+caption, the menu bar row and the sidebar selection grey. The caption and the classic
+`HMENU` bar are drawn by Windows from `WM_NCACTIVATE`: the popover HWND is owned by the
+parent (`GWLP_HWNDPARENT`), and when it takes the activation the parent gets
+`WM_NCACTIVATE(FALSE)`, which the window procedure passed to `DefWindowProc` unchanged.
+Now a window losing activation to a window it owns answers `DefWindowProc` with TRUE
+(`Win32WindowPolicy.nonClientActive`, the owner chain walked with `GW_OWNER`), and an owned
+window's own `WM_ACTIVATE` lights its owners' frames on activation and dims them when the
+activation leaves the family (`ownerFrameUpdates`). The sidebar: the SwiftUI `List`
+highlight and the hosting environment's `controlActiveState` read `isKeyWindow`, and the
+hosting view refreshed only on its own window's key notifications; both read
+`_appearsActive` now, `NSWindow._activeAppearanceDidChangeNotification` is posted from
+`_chromeActivityDidChange`, and `NSTableView`'s emphasis, `NSVisualEffectView`,
+`NSGlassEffectView`, the title-bar accessory host and the macOS control look's
+`isActive` follow it too. Tests: `ChildWindowActiveLookTests` (+3: the menu row's pixels,
+the hosting environment, a `List` selection under a key child), `Win32WindowPolicyTests`
+(+4). The Win32 window procedure change compiles only on Windows; it is unverified until
+the PC round.
+
+### Left for a later round
+
+End and Home creating ~155 row surfaces in one 55 ms frame; the popover's cold text shape
+of 57 ms on every open (a per-window DirectWrite cache); Settings' Remove dropping
+rapid clicks and its window not resizing; the maximize/restore paints at 2,812 lines
+(323 surfaces, 66 MB maximized) and the list keeping its top offset after a restore.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -366,9 +463,17 @@ builds, in the round checklist's numbering:
   `SwiftUIListLazyScrollTests` (+2: End on varying rows in one press, a notch is three
   rows), `Win32WindowPolicyTests.testWheelDeltaScalesByTheUsersLinesPerNotch`,
   `ChildWindowActiveLookTests`; the full host suite passes (1,308 tests).
+- Host, round 5: `LayerSceneSurfaceTests.testSimpleShapeMaskIsAClipPath` (level 0 shows
+  nothing at five points; the clip layer survives an unchanged level), `GradientTests`,
+  `SwiftUIEffectsTests` and `LegacyUITests` over the new `drawLinearGradient`,
+  `SwiftUIListLiveEdgeTests` (+2: two rows landing in one pass, a pair landing while
+  another slides), `ChildWindowActiveLookTests` (+3), `Win32WindowPolicyTests` (+4); the
+  full host suite passes; the Cairo gradient path in the Linux container.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame
   times, memory per line, the live-edge overlap, the busy thread's frames); round 4
   re-runs it for the surface trace, the idle paint rate, the landing row, the wheel and
-  End.
+  End; round 5 checks the meters at rest, the silence paint cost, paired appends, the
+  caption, menu row and sidebar under the popover, and asks for the memory split and a
+  tick's stack.

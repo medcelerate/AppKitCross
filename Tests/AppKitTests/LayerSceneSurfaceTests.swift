@@ -162,14 +162,18 @@ final class LayerSceneSurfaceTests: XCTestCase, @unchecked Sendable {
     /// of it would.
     func testSimpleShapeMaskIsAClipPath() {
         MainActor.assumeIsolated {
+            // Sibyl drives its meters through state, not by re-setting the host's root
+            // view (which always marks the whole host for display); so does the test.
+            final class Level: ObservableObject { @Published var value: CGFloat = 0.5 }
             struct Meter: View {
-                var level: CGFloat
+                @ObservedObject var level: Level
                 var body: some View {
-                    Color.red.mask(alignment: .leading) { Capsule().frame(width: 100 * level) }
+                    Color.red.mask(alignment: .leading) { Capsule().frame(width: 100 * level.value) }
                 }
             }
+            let level = Level()
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
-            let h = NSHostingView(rootView: Meter(level: 0.5))
+            let h = NSHostingView(rootView: Meter(level: level))
             h.frame = NSRect(x: 0, y: 0, width: 100, height: 40)
             w.contentView!.addSubview(h)
             w.makeKeyAndOrderFront(nil)
@@ -199,12 +203,29 @@ final class LayerSceneSurfaceTests: XCTestCase, @unchecked Sendable {
             XCTAssertLessThan(alpha(rep, 75, 20), 0.1, "beyond the level nothing shows")
             XCTAssertLessThan(alpha(rep, 2, 2), 0.3, "the capsule's rounded end leaves the corner clear")
 
-            h.rootView = Meter(level: 0.8)
+            level.value = 0.8
             h.layoutSubtreeIfNeeded()
             guard let rep2 = render() else { return XCTFail("no render") }
             XCTAssertEqual((masked()?.mask as? CAShapeLayer)?.path?.boundingBoxOfPath.width ?? 0, 80, accuracy: 0.5, "the clip follows the level")
             XCTAssertEqual(alpha(rep2, 75, 20), 0.85, accuracy: 0.03)
             XCTAssertLessThan(alpha(rep2, 95, 20), 0.1)
+
+            // The same level again (the body re-runs on a reading that rounds to the same
+            // level): the clip layer is kept, not rebuilt or rasterised. (The host still
+            // draws the hierarchy once for that pass; see ADR-0056 round 5.)
+            let before = masked()?.mask
+            level.value = 0.8
+            h.layoutSubtreeIfNeeded()
+            w.displayIfNeeded()
+            XCTAssertTrue(before === masked()?.mask, "the clip layer stays")
+
+            // Level zero: an empty path clips everything (the PC's meters drew their whole
+            // gradient with no signal when an empty path clipped nothing).
+            level.value = 0
+            h.layoutSubtreeIfNeeded()
+            guard let rep0 = render() else { return XCTFail("no render") }
+            XCTAssertTrue(masked()?.mask is CAShapeLayer)
+            for x in [2, 25, 50, 75, 98] { XCTAssertLessThan(alpha(rep0, x, 20), 0.05, "level 0 shows nothing at x \(x)") }
             w.close()
         }
     }

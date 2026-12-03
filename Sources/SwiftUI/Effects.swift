@@ -68,34 +68,29 @@ func _gradientColor(_ stops: [_GradientStop], at t: CGFloat) -> CGColor {
     return NSColor(red: lo.r + (hi.r - lo.r) * f, green: lo.g + (hi.g - lo.g) * f, blue: lo.b + (hi.b - lo.b) * f, alpha: lo.a + (hi.a - lo.a) * f).cgColor
 }
 
-/// Draws a linear gradient inside `path` as bands along the axis from `start` to `end`
-/// (unit points of `rect`). CoreGraphics on Windows and Linux has no CGGradient yet
-/// (docs/ROADMAP.md), so the bands stand in on every platform.
+/// Fills `path` with a linear gradient between `start` and `end` (unit points of `rect`)
+/// through `CGContext.drawLinearGradient`: one gradient brush a paint on every backend
+/// (Apple's CoreGraphics, Direct2D, Cairo). It drew up to 256 band fills before, which
+/// was most of a level meter's paint on Windows (ADR-0056 round 5).
 func _drawLinearGradient(_ ctx: CGContext, path: CGPath, in rect: CGRect, stops: [_GradientStop], start: UnitPoint, end: UnitPoint) {
     guard !stops.isEmpty, rect.width > 0, rect.height > 0 else { return }
     ctx.saveGState()
+    defer { ctx.restoreGState() }
     ctx.addPath(path)
     ctx.clip(using: .winding)
     let p0 = CGPoint(x: rect.minX + start.x * rect.width, y: rect.minY + start.y * rect.height)
     let p1 = CGPoint(x: rect.minX + end.x * rect.width, y: rect.minY + end.y * rect.height)
-    let dx = p1.x - p0.x, dy = p1.y - p0.y
-    let len = (dx * dx + dy * dy).squareRoot()
-    let reach = (rect.width * rect.width + rect.height * rect.height).squareRoot() * 2 + 1
-    ctx.translateBy(x: p0.x, y: p0.y)
-    if len > 0.01 { ctx.rotate(by: atan2(dy, dx)) }
-    ctx.setFillColor(_gradientColor(stops, at: 0))
-    ctx.fill(CGRect(x: -reach, y: -reach, width: reach, height: 2 * reach))
-    ctx.setFillColor(_gradientColor(stops, at: 1))
-    ctx.fill(CGRect(x: len, y: -reach, width: reach, height: 2 * reach))
-    if len > 0.01 {
-        let bands = Int(min(256, max(16, len)))
-        for i in 0..<bands {
-            let t0 = CGFloat(i) / CGFloat(bands), t1 = CGFloat(i + 1) / CGFloat(bands)
-            ctx.setFillColor(_gradientColor(stops, at: (t0 + t1) / 2))
-            ctx.fill(CGRect(x: t0 * len - 0.25, y: -reach, width: (t1 - t0) * len + 0.5, height: 2 * reach))
-        }
+    let sorted = stops.sorted { $0.location < $1.location }
+    let padded = sorted.count == 1 ? [sorted[0], sorted[0]] : sorted
+    var components: [CGFloat] = []
+    var locations: [CGFloat] = []
+    for (i, s) in padded.enumerated() {
+        components += [s.r, s.g, s.b, s.a]
+        locations.append(padded.count == 2 && sorted.count == 1 ? CGFloat(i) : min(1, max(0, s.location)))
     }
-    ctx.restoreGState()
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let gradient = CGGradient(colorSpace: space, colorComponents: components, locations: locations, count: padded.count) else { return }
+    ctx.drawLinearGradient(gradient, start: p0, end: p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
 /// A `LinearGradient` used as a view: fills its bounds; the start and end points animate
@@ -218,7 +213,9 @@ final class _MaskPrimitive: _Primitive {
         let s = m.sizeThatFits(ProposedViewSize(rect.size))
         m.place(in: CGRect(origin: alignment.origin(of: s, in: rect, direction: node.environment.layoutDirection), size: s).integralIfNeeded)
     }
-    override func didLayout(node: _ViewNode) { view.needsDisplay = true }
+    // No `needsDisplay` on layout: a rasterised mask installs new mask contents (a layer
+    // change) and a clip mask changes only with its path; marking the container on every
+    // pass redrew the masked content (a meter's 256-band gradient) each time its body ran.
     override func didSyncBackingViews(node: _ViewNode) {
         guard let m = maskNode else { return }
         let pf = node.presentedFrame

@@ -283,4 +283,64 @@ public enum Win32WindowPolicy {
     /// activated it: ordering the colour or font panel front took key from the document
     /// window, so the panel's `changeColor:` / `changeFont:` no longer reached the text view.
     public static let showCommand: Int32 = SW_SHOWNA
+
+    // MARK: An owner's frame under its owned window (ADR-0056 round 5)
+
+    // A popover or a sheet is an owned popup (`PlatformWindow.attachSheet(to:)` sets
+    // `GWLP_HWNDPARENT`). When it takes the activation, Windows deactivates the owner and
+    // DWM draws the owner's frame (the classic caption, or the border around a unified
+    // caption) inactive; on macOS the parent of a key popover or sheet stays main and keeps
+    // its active title bar (`NSWindow._appearsActive`). Windows are passed as their handle
+    // bits (0 for none) and `ownerOf` answers `GetWindow(_, GW_OWNER)`, so the decisions
+    // run on the host.
+
+    /// Whether `window` is owned by `owner`, directly or through other owned windows (a
+    /// popover over a sheet).
+    public static func isOwned(_ window: Int, by owner: Int, ownerOf: (Int) -> Int) -> Bool {
+        guard window != 0, owner != 0, window != owner else { return false }
+        var o = ownerOf(window)
+        var hops = 0
+        while o != 0, hops < 32 {
+            if o == owner { return true }
+            o = ownerOf(o)
+            hops += 1
+        }
+        return false
+    }
+
+    /// The `wParam` a window passes `DefWindowProc` for `WM_NCACTIVATE` (`active` is the
+    /// message's): a window losing the activation to one it owns keeps its active frame.
+    /// `otherWindow` is the message's `lParam`, which user32 sets to the window being
+    /// activated (undocumented: 0 or anything else leaves the request as it is; the owned
+    /// window's `WM_ACTIVATE` below repairs the frame either way).
+    public static func nonClientActive(_ active: Bool, window: Int, otherWindow: Int, ownerOf: (Int) -> Int) -> Bool {
+        active || isOwned(otherWindow, by: window, ownerOf: ownerOf)
+    }
+
+    /// What an owned window's `WM_ACTIVATE` sends its owners as `WM_NCACTIVATE`: activated,
+    /// every owner up the chain is told to draw active (Raymond Chen's recipe for a popup
+    /// that keeps its owner's caption lit); deactivated in favour of `newlyActive`, the
+    /// owners that are neither that window nor own it are told to draw inactive (focus left
+    /// the family: another application, another top-level window). An owner that is
+    /// `newlyActive` gets its own `WM_NCACTIVATE` from Windows.
+    public static func ownerFrameUpdates(window: Int, activated: Bool, newlyActive: Int, ownerOf: (Int) -> Int) -> [(owner: Int, active: Bool)] {
+        var out: [(owner: Int, active: Bool)] = []
+        var o = ownerOf(window)
+        var hops = 0
+        while o != 0, hops < 32 {
+            if activated {
+                out.append((o, true))
+            } else {
+                if newlyActive == o || isOwned(newlyActive, by: o, ownerOf: ownerOf) { break }
+                out.append((o, false))
+            }
+            o = ownerOf(o)
+            hops += 1
+        }
+        return out
+    }
+
+    /// Whether a `WM_ACTIVATE` `wParam` reports activation (`WA_ACTIVE`, `WA_CLICKACTIVE`)
+    /// rather than `WA_INACTIVE` (the low word; the high word is the minimised flag).
+    public static func activates(wParam: UInt) -> Bool { wParam & 0xFFFF != 0 }
 }

@@ -1512,6 +1512,9 @@ open class CALayer: NSObject, CAMediaTiming {
     private func _applyMask(to ctx: CGContext, in owner: CALayer) {
         let f = frame
         if let shape = self as? CAShapeLayer, let path = shape.path {
+            // An empty path masks everything; CoreGraphics' clip() with an empty path
+            // changes nothing (the meters at level zero drew their whole gradient).
+            if path.isEmpty { ctx.clip(to: .zero); return }
             var t = CGAffineTransform(translationX: f.minX - _bounds.minX, y: f.minY - _bounds.minY)
             ctx.addPath(path.copy(using: &t) ?? path)
             ctx.clip()
