@@ -257,12 +257,20 @@ public final class _ViewNode {
         return root?.transactionAnimation
     }
 
-    /// Starts (or retargets) an animation of one presentation property.
-    func animate(_ property: _Presentation.Property, from: [CGFloat], to: [CGFloat], with animation: Animation) {
+    /// Starts (or retargets) an animation of one presentation property. `start`: an earlier
+    /// start time, to run in phase with an animation already in flight (a list row inserted
+    /// mid-animation rides along with the row above it); it is shown at that phase at once.
+    func animate(_ property: _Presentation.Property, from: [CGFloat], to: [CGFloat], with animation: Animation, start: CFTimeInterval? = nil) {
+        let now = CARuntime.now()
         runningAnimations.removeAll { $0.property == property }
-        runningAnimations.append(_RunningAnimation(property: property, from: from, to: to, animation: animation, start: CARuntime.now()))
-        if NSView._traceInvalidation { NSView._trace("animate \(viewType) \(property) \(from) -> \(to) at \(CARuntime.now())") }
-        presentation.set(property, from)          // shown at the start value until the first frame
+        runningAnimations.append(_RunningAnimation(property: property, from: from, to: to, animation: animation, start: start ?? now))
+        if NSView._traceInvalidation { NSView._trace("animate \(viewType) \(property) \(from) -> \(to) at \(now)") }
+        if let start, now > start {
+            let p = CGFloat(animation.progress(at: now - start))
+            presentation.set(property, from.indices.map { from[$0] + (to[$0] - from[$0]) * p })
+        } else {
+            presentation.set(property, from)      // shown at the start value until the first frame
+        }
         root?.animationsDidStart()
     }
 
@@ -851,6 +859,8 @@ final class _ContainerView: NSView {
     /// The hover handlers changed: the area is rebuilt before the window next evaluates it.
     var needsTrackingAreaUpdate = false { didSet { if needsTrackingAreaUpdate { _setNeedsUpdateTrackingAreas() } } }
     override func draw(_ dirtyRect: NSRect) { drawHandler?(dirtyRect, self) }
+    /// A container without a draw handler draws nothing: no raster surface in a native host.
+    override var _drawsNoLayerContent: Bool { drawHandler == nil }
     /// Whether what the container draws depends on its size (a decoration's border). A
     /// plain container draws nothing: a resize repaints only what it exposed or covered,
     /// and the children it moves mark themselves (a list growing by a row repainted it all).

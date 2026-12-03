@@ -43,6 +43,23 @@ private struct _LiveList: View {
 }
 @MainActor private func _views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(_views) }
 
+/// A bounded timeline: the front is trimmed as each line lands, under an animation scope
+/// on the List (Sibyl's `.motion(..., value: trigger)`), so every landed line is an
+/// animated pass that moves every row up by one.
+@Observable @MainActor private final class _TrimmedModel {
+    var lines: [String]
+    var next: Int
+    init(_ n: Int) { lines = (0..<n).map { "Timeline row \($0)" }; next = n }
+    func land() { lines.removeFirst(); lines.append("Timeline row \(next)"); next += 1 }
+}
+private struct _TrimmedList: View {
+    let model: _TrimmedModel
+    var body: some View {
+        List { ForEach(model.lines, id: \.self) { Text($0) } }
+            .animation(.linear(duration: 1), value: model.lines)
+    }
+}
+
 final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
     @MainActor private func host(_ model: _LiveModel) -> (NSWindow, NSHostingView<_LiveList>, HostWindow) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -151,6 +168,68 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(sv.documentView!.frame.height, height, accuracy: 2, "the slots of de-realized rows were their measured heights")
             XCTAssertEqual(sv.contentView.bounds.origin.y, 0, accuracy: 0.5, "the scroll stays where it was put")
             w.close()
+        }
+    }
+
+    func testARowLandingDuringAnAnimatedPassSlidesInWithTheRows() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            var clock: CFTimeInterval = 100
+            let saved = CARuntime.now
+            CARuntime.now = { clock }
+            defer { CARuntime.now = saved }
+            let model = _TrimmedModel(12)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let h = NSHostingView(rootView: _TrimmedList(model: model))
+            window.contentView = h
+            window.makeKeyAndOrderFront(nil)
+            let host = window._platformWindow as! HostWindow
+            settle(host)
+            /// Presented frames of the rows' texts in the document view, by text.
+            @MainActor func frames() -> [String: CGRect] {
+                let doc = scrollView(h).documentView!
+                var out: [String: CGRect] = [:]
+                for t in _views(h).compactMap({ $0 as? _TextView }) where t.storage.string.hasPrefix("Timeline row") {
+                    out[t.storage.string] = t.convert(t.bounds, to: doc)
+                }
+                return out
+            }
+            @MainActor func assertNoOverlap(_ when: String) {
+                let live = Set(model.lines)
+                let f = frames().filter { live.contains($0.key) }
+                XCTAssertEqual(f.count, model.lines.count, "every row is shown \(when)")
+                let keys = f.keys.sorted()
+                for (i, a) in keys.enumerated() {
+                    for b in keys[(i + 1)...] {
+                        let x = f[a]!.intersection(f[b]!)
+                        XCTAssertTrue(x.isNull || x.height <= 0.5 || x.width <= 0.5, "\(a) \(f[a]!) overlaps \(b) \(f[b]!) \(when)")
+                    }
+                }
+            }
+            let before = frames()
+            let lastBefore = before[model.lines.last!]!
+            model.land()
+            settle(host)
+            let landed = model.lines.last!
+            let start = frames()[landed]
+            XCTAssertNotNil(start)
+            assertNoOverlap("as the line lands")
+            var mid: CGRect?
+            for step in 1...5 {
+                clock += 0.2
+                CARuntime.tick(); settle(host)
+                assertNoOverlap("at \(Double(step) * 0.2)s")
+                if step == 2 { mid = frames()[landed] }
+            }
+            clock += 0.5
+            CARuntime.tick(); settle(host)
+            assertNoOverlap("after the animation")
+            let end = frames()[landed]!
+            XCTAssertEqual(end.minY, lastBefore.minY, accuracy: 0.5, "the landed row ends in the slot the last row had")
+            XCTAssertGreaterThan(abs(start!.minY - end.minY), 4, "the landed row starts below its slot, with the pack")
+            XCTAssertGreaterThan(abs(mid!.minY - end.minY), 0.5, "mid-animation it is still on its way")
+            XCTAssertGreaterThan(abs(mid!.minY - start!.minY), 0.5, "mid-animation it has moved")
+            window.close()
         }
     }
 }

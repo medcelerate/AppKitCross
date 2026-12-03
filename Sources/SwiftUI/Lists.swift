@@ -344,7 +344,25 @@ final class _ListRowsPrimitive: _Primitive {
     /// realized has no entry and follows the estimate.
     private var slotHeights: [ObjectIdentifier: CGFloat] = [:]
     /// The height a row not yet realized is given: the mean of the realized rows.
-    private(set) var estimatedRowHeight: CGFloat = 24
+    private(set) var estimatedRowHeight: CGFloat = 24 { didSet { if estimatedRowHeight != oldValue { syncLineScroll() } } }
+    /// The line scroll this list last gave its scroll view (nil: none yet).
+    private var lineScrollSet: CGFloat?
+    /// A wheel line is a row, as AppKit's table-backed lists have it: NSTableView's `tile`
+    /// sets the enclosing scroll view's `verticalLineScroll` to the row pitch (row height
+    /// plus intercell spacing), so a notch moves rows, not 10 points. The pitch is the mean
+    /// measured slot (separator included; decorated `listRowInsets` rows too, which the
+    /// estimate leaves out), else the estimate. A line scroll the app set itself (not the
+    /// default 10, nor the value this list set last) is left alone.
+    private func syncLineScroll() {
+        guard let scrollView = view.enclosingScrollView else { return }
+        let measured = slotHeights.values
+        let pitch = measured.isEmpty ? estimatedRowHeight : (measured.reduce(0, +) / CGFloat(measured.count)).rounded()
+        guard pitch > 0 else { return }
+        let current = scrollView.verticalLineScroll
+        guard current == 10 || current == lineScrollSet else { return }
+        if current != pitch { scrollView.verticalLineScroll = pitch }
+        lineScrollSet = pitch
+    }
     private func slotHeight(of row: _ViewNode) -> CGFloat { slotHeights[slotKey(of: row)] ?? estimatedRowHeight }
     private func slotKey(of row: _ViewNode) -> ObjectIdentifier { ObjectIdentifier(elementNode(of: row)) }
     /// The `ForEach` element a row belongs to: the node the list defers and realizes. A
@@ -638,7 +656,13 @@ final class _ListRowsPrimitive: _Primitive {
         var slots: [ObjectIdentifier: CGFloat] = [:]
         var realizedHeights: CGFloat = 0, realizedRows = 0
         var deferredRows = false
+        // The frame animation the row above is running, while it moves with the pack.
+        var lead: _RunningAnimation?
         for (i, r) in nodes.enumerated() {
+            // A row this list never placed (inserted since the last pass): not a deferred
+            // row coming into the band, which has a slot frame and fills in where it is.
+            let isNew = lastRowFrames[ObjectIdentifier(r)] == nil && lastRowFrames[slotKey(of: r)] == nil && !r.hasLaidOut
+            defer { if !isNew { lead = Self.frameAnimation(in: r) } }
             if !realizeIfNeeded(r, top: y - rect.minY) {
                 // Not near the visible rows: its slot (estimated, or measured before it was
                 // de-realized), with its separator; the row itself has nothing to place
@@ -657,6 +681,7 @@ final class _ListRowsPrimitive: _Primitive {
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
                 let s = r.sizeThatFits(ProposedViewSize(width: rect.width, height: nil))
                 r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: s.height).integralIfNeeded)
+                if isNew, let lead { Self.ride(r, along: lead) }
                 frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: s.height))
                 rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
                 rowFrames[slotKey(of: r)] = frames[frames.count - 1]
@@ -673,6 +698,7 @@ final class _ListRowsPrimitive: _Primitive {
             let w = min(s.width, available)
             let x = node.environment.layoutDirection == .rightToLeft ? rect.maxX - m.trailing - w : rect.minX + m.leading
             r.place(in: CGRect(x: x, y: y + m.top, width: w, height: s.height).integralIfNeeded)
+            if isNew, let lead { Self.ride(r, along: lead) }
             frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: rowHeight))
             rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
             rowFrames[slotKey(of: r)] = frames[frames.count - 1]
@@ -697,7 +723,42 @@ final class _ListRowsPrimitive: _Primitive {
         }
         refreshHighlight()
     }
-    override func didSyncBackingViews(node: _ViewNode) { refreshHighlight() }
+    override func didSyncBackingViews(node: _ViewNode) { refreshHighlight(); syncLineScroll() }
+
+    // MARK: Rows inserted mid-animation
+
+    /// The topmost backing-view nodes of a row (nested backing views follow their parent's
+    /// presented frame).
+    private static func backingNodes(of row: _ViewNode, into out: inout [_ViewNode]) {
+        if row.primitive?.nsView != nil { out.append(row); return }
+        for c in row.children { backingNodes(of: c, into: &out) }
+    }
+    /// The vertical frame animation a row's views are running (they all move by the same
+    /// delta when the rows above them grew or shrank), if any.
+    private static func frameAnimation(in row: _ViewNode) -> _RunningAnimation? {
+        var nodes: [_ViewNode] = []
+        backingNodes(of: row, into: &nodes)
+        for n in nodes {
+            if let a = n.runningAnimations.first(where: { $0.property == .frame }), a.from.count == 4, a.to.count == 4,
+               abs(a.from[1] - a.to[1]) > 0.5 { return a }
+        }
+        return nil
+    }
+    /// A row placed for the first time while the row above it slides (a transcript trims
+    /// its front and appends under `.animation`): its views start where the row above's
+    /// old frame would have put them and slide in with the pack, in phase with it. Placed
+    /// at its final frame at once, it was drawn on top of the row above, still presented
+    /// at its old frame, and then half over it until the spring settled (ADR-0056 round 4).
+    private static func ride(_ row: _ViewNode, along lead: _RunningAnimation) {
+        let dx = lead.from[0] - lead.to[0], dy = lead.from[1] - lead.to[1]
+        var nodes: [_ViewNode] = []
+        backingNodes(of: row, into: &nodes)
+        for n in nodes {
+            let f = n.frame
+            n.animate(.frame, from: [f.minX + dx, f.minY + dy, f.width, f.height], to: [f.minX, f.minY, f.width, f.height],
+                      with: lead.animation, start: lead.start)
+        }
+    }
 
     /// Mirrors the binding into the view and the row texts.
     private func refreshHighlight() {

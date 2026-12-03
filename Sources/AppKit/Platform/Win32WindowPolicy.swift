@@ -251,6 +251,21 @@ public enum Win32WindowPolicy {
     /// such a `WM_COMMAND` after the call returns; the window forwards it as `WM_SYSCOMMAND`.
     public static func isSystemCommand(_ id: Int) -> Bool { id >= 0xF000 && id <= 0xF1FF }
 
+    /// `WHEEL_PAGESCROLL` (`UINT_MAX`): the "one screen at a time" wheel setting.
+    public static let wheelPageScroll = UInt32.max
+    /// A `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` delta as the lines a non-precise scroll event
+    /// carries: notches (`WHEEL_DELTA`, 120; a high-resolution wheel sends fractions of
+    /// one, kept as fractional lines) times the user's lines per notch
+    /// (`SPI_GETWHEELSCROLLLINES`, default 3) or characters per notch sideways
+    /// (`SPI_GETWHEELSCROLLCHARS`). The scroll view multiplies lines by its line scroll (a
+    /// List's row height), so a notch moves three rows, as on Windows. With
+    /// `WHEEL_PAGESCROLL` the count is notches and `byPage` makes each one a page.
+    public static func wheelScroll(wheelDelta: Int16, linesPerNotch: UInt32) -> (lines: CGFloat, byPage: Bool) {
+        let notches = CGFloat(wheelDelta) / 120
+        if linesPerNotch == wheelPageScroll { return (notches, true) }
+        return (notches * CGFloat(linesPerNotch), false)
+    }
+
     public static func systemMenuState(styleMask: NSWindow.StyleMask, zoomed: Bool) -> SystemMenuState {
         let resizable = styleMask.contains(.resizable)
         return SystemMenuState(restore: zoomed, move: !zoomed, size: !zoomed && resizable, minimize: styleMask.contains(.miniaturizable),

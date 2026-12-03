@@ -39,6 +39,9 @@ import CoreText
 
     @MainActor open override var isFlipped: Bool { _documentView?.isFlipped ?? false }
     @MainActor open override var isOpaque: Bool { _drawsBackground }
+    /// Without a background the clip view draws nothing: no layer content (on Windows, no
+    /// window-sized surface redrawn on every scroll).
+    @MainActor open override var _drawsNoLayerContent: Bool { !_drawsBackground }
 
     @MainActor open override func draw(_ dirtyRect: NSRect) {
         guard _drawsBackground else { return }

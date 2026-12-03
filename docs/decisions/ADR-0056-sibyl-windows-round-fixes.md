@@ -150,6 +150,156 @@ closed mid-fade no longer keeps the frame timer and its surface commits going. T
 `testAClosedWindowStopsTheRootsDisplayLink`; the settle assertions now print
 `_pendingWorkDescription` when they fail.
 
+## Round 4: the memory outside the List, the idle meter, the wheel and End
+
+The PC's round 3 (df42a0a, release build, `APPKITWIN_TRACE_FRAMES=1`) passed the list
+itself: frame times flat from 100 to 1,000 lines, 158 rows realized at 1,000, typing
+immediate, tabs as fast as at 100. Four things stayed, and a fifth came with the numbers:
+
+- Memory still grew about 3.5 MB a landed line, and Clear All (158 rows gone) released
+  none of it: whatever grows is outside the List.
+- The UI thread was 90–95 % busy in silence: the main window painted about 56 times a
+  second, two 192×44 px dirty rects (the sidebar's two level meters at zero level), about
+  10 ms each, of which Direct2D took 2.7 ms.
+- A landed line was drawn over the previous last row, then about 17 px below it, half over
+  it, until the spring finished (a different overlap from round 3's, which was fixed).
+- A wheel notch moved about 10 pt; the PC's mouse is set to 3 lines a notch and expected
+  about 57 pt. The first End stopped 20 rows short; a second press landed.
+- "Production 62" was proposed 49 pt by its row and wrapped: a layout proposal, not the
+  measure-against-ink gap of round 2 (the chip's ideal width is right).
+
+### Every view owned a window-wide surface
+
+The Win32 backend gives every scene node with content a DirectComposition surface at its
+pixel size, and every layer with a delegate was a content node: `_appendNodes` counted a
+delegate as content whether or not the view drew anything. So each transparent container
+(the `_ContainerView` of every `VStack`/`HStack`/`ZStack`, the hosting view itself, the
+scroll view and its clip view without a background, every plain `NSView` in between)
+owned a surface the size of the view, and the list's document view, 1,100 pt wide and
+19 pt taller per line, owned one the size of the whole document, recreated whole at each
+new size: at 1.5× a 1,650 px wide surface growing 28 rows of pixels (190 KB) a line, 185
+MB at 1,000 lines, torn down and made again every line, with the clip view's window-sized
+surface redrawn on every scroll frame beside it. None of it belonged to any row, which is
+why Clear All released nothing, and the host benchmark could not see it: the host backend's
+reference compositor rasterises on demand and keeps no surfaces.
+
+Now a layer's delegate counts as content only when it says it draws. A new hint protocol,
+`_CALayerContentHinting`, lets a delegate declare `_layerDrawsNoContent`; `NSView`
+answers it from `_drawsNoLayerContent`, true for a plain `NSView` that does not
+`wantsUpdateLayer` (a subclass is content unless it says otherwise: `NSHostingView`,
+`NSClipView` and `NSScrollView` without a background, and the SwiftUI `_ContainerView`
+unless a decoration gave it a draw handler). Such a layer is a placement node with
+children and no surface. And a content layer much larger than the
+clip it is seen through (its parent chain's bounds, carried down through `_appendNodes` as
+`parentClip`) gets no surface of its own size: `_partialRasterRect` keeps a raster
+rectangle of twice the clip's size around the visible part, as a second node
+(`"\(name).visible"`, `CALayer._nodeID(self, part: 2)`) translated to the rectangle's
+origin, whose content version changes with the rectangle so a scroll beyond it redraws.
+The rectangle moves only when the visible part leaves it, so a scroll within it costs
+nothing, and the surface of a 28,000 px document is the size of two screens. `NSView.draw(_
+layer:in:)` now draws the clip's bounding box, not the whole bounds, so a partial raster
+costs the drawing of its own area (the `dirtyRect` a `draw(_:)` sees is that box).
+
+In the Win32 commit, a node whose transform, opacity and clip are unchanged costs no
+DirectComposition calls (`AppliedVisual` per node; a meter tick re-set every node of the
+window before), and `APPKITWIN_TRACE_FRAMES=1` prints a line per scene commit that
+creates a surface or changes the count, and once a second otherwise:
+`win32 scene 'title': N nodes, V visuals placed, S surfaces M MB (largest W×H px name),
+drew D, created C`. Memory that grows while that line is flat is not the surfaces.
+
+Tests (`LayerSceneSurfaceTests`): a container `NSView` and the SwiftUI stacks of a
+hosting view get no content node (one node, the size of the box they hold; the hosted
+pixels equal the software rendering); a 300×3,000 document in a 100×100 scroll view
+rasters a 150×150 region at the top, scrolling 30 pt within it rasters nothing, scrolling
+to 1,500 moves the region there in one raster, and the pixels equal the software
+rendering both times.
+
+### The idle meter
+
+Sibyl's `LevelMeter` is a gradient capsule under `.mask(alignment: .leading) {
+Capsule().frame(width: width * level) }`, and `AppModel` writes `meter.level` on every
+reading that differs as a float, which the meter's `normalized()` floor at 0.0001 does not
+stop: silence is a stream of levels like 0.00003, each a body re-run. Each re-run cost the
+port a `.mask` re-render: `_MaskPrimitive` rasterised the mask view on every
+`didSyncBackingViews` into a WIC offscreen (two offscreens, `bitmapImageRepForCachingDisplay`
+and `cacheDisplay`), and a layer with an image mask flattens: `_composeInBoundsSpace`
+rasterised the layer and the mask again and combined them in software, then the surface
+was redrawn. About 10 ms a meter at 56 a second: the 90 %.
+
+Now a mask that is one filled shape (a `Shape` filled with one `Color`, no stroke, no
+even-odd fill, nothing animating, nothing exiting) is a `CAShapeLayer` clip:
+`_MaskPrimitive.simpleClipPath` reads the shape's `Path` in the mask's frame and installs it
+as the masked layer's mask, which `_maskIsSimpleClip` already turned into a clip path, no
+offscreens, and the shape layer is updated only when the `Path` changes (a level of
+0.00003 gives the same empty path as 0). The fill's alpha becomes the shape layer's
+opacity and the composite dims the clipped content by it, so a shape with the default
+`Color.primary` fill (the label colour, 85 % black on macOS) still dims its content a
+little, as the rasterised mask did. A mask that is anything else is still
+rasterised, but only when its backing views' frames, its bounds, a `needsDisplay` or a
+running animation changed since the last render. On the host the meter at a steady level
+costs nothing a sync; `testSimpleShapeMaskIsAClipPath` checks the clip (pixels inside the
+capsule red, beyond the level transparent, the corner clipped) and that a new level moves
+it.
+
+Sibyl's side, for ClockworksTech/Sibyl#5: `AppModel` should not write `meter.level` for a
+change `normalized()` rounds away (compare the normalized values, or threshold at the
+floor), so the meter's body does not run in silence at all; the port's change makes each
+run cheap, the model's makes them stop.
+
+### A row landing while the rows slide
+
+Sibyl's timeline is a suffix window under `.animation(value:)` (the List's `.motion(...,
+value: trigger)`): each landed line trims the front and appends, so every row moves up by
+one under the spring while the new row is placed at its final frame. Round 3 fixed the
+rows above moving while the new one did not; what the PC saw next was the inverse: the new
+row placed at once where the previous last row still was (presented at its old frame, on
+its way up), drawn on top of it, then half over it as the pack slid.
+
+Now a row the list places for the first time while the row above it runs a frame
+animation rides along it: `_ListRowsPrimitive.place` starts the new row's backing views
+from where the lead row's old frame would have put them, animating to their final frame
+with the lead's animation and start time (`ride(_:along:)`), so the pack moves as one. A
+deferred row coming into the band is not new (it has a slot frame) and fills in where it
+is. Test `testARowLandingDuringAnAnimatedPassSlidesInWithTheRows`: a 12-line trimmed list
+under a 1 s linear animation lands a line; on each of five frames no two rows' text frames
+overlap, and the landed row ends in the slot the last row had after starting below it.
+
+### Three lines a notch, End on the first press
+
+Windows scrolls `SPI_GETWHEELSCROLLLINES` lines a notch (default 3; `WHEEL_PAGESCROLL`
+means a screen) and `SPI_GETWHEELSCROLLCHARS` sideways; the port sent one line a notch,
+and a `List` left its scroll view's `verticalLineScroll` at the default 10 pt, so a notch
+moved 10 pt where Windows moves three rows. `Win32WindowPolicy.wheelScroll(wheelDelta:
+linesPerNotch:)` turns a `WM_MOUSEWHEEL` delta into lines (fractions of a notch from a
+high-resolution wheel stay fractional) or, under `WHEEL_PAGESCROLL`, into pages;
+`Win32Window` reads both settings once and again on `WM_SETTINGCHANGE`; the event carries
+`_scrollsByPage`, and `NSScrollView.scrollWheel` multiplies a page event by the visible
+height less the page scroll, as Page Down moves. A `List` sets its scroll view's line
+scroll to its row pitch (the mean measured slot, as `NSTableView.tile` sets the row height
+plus intercell spacing), leaving a value the app set alone.
+
+End scrolled to the document's end as it was, and the rows it exposed then realized,
+replaced their estimates and grew the document, 20 rows past the clip.
+`NSScrollView.performSelectorAction` now lays out after the scroll and re-pins Home and
+End to the document's edge until it stops moving, four rounds at most. Tests:
+`testWheelDeltaScalesByTheUsersLinesPerNotch`, `testWheelNotchScrollsThreeRowsOfAList`
+(19 pt rows, a notch is 57 pt, a page notch a page, an app-set 7 survives), and
+`testEndReachesTheEndOfVaryingRowsOnTheFirstPress` (2,000 rows of one and three lines).
+
+### Sibyl's side
+
+- The meter write threshold above.
+- "Production 62" at 49 pt: the chip row is an `HStack` the width of the header, and
+  SwiftUI distributes a short width across the chips by flexibility, as the port does;
+  the chip should refuse to wrap (`fixedSize(horizontal: true, vertical: false)` or
+  `lineLimit(1)` with a `minimumScaleFactor`) or the row should scroll.
+- The 0.8 rows a second drift with Auto-scroll off: the suffix window trims its front as
+  lines land while the scroll offset stays, so the rows under the pointer move up; a
+  view that is not following the live edge should keep the trimmed rows (or compensate
+  the offset by the trimmed height). Not reproduced in the port's list, which keeps a
+  row's slot where it is.
+- The near-100 % non-UI thread is the Whisper pump (ggml worker), Sibyl's own.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -184,7 +334,16 @@ builds, in the round checklist's numbering:
   above it in place on every spring frame, scrolling back realizes de-realized rows at a
   document height within 2 pt); `SwiftUIListLazyRowsTests` and `SwiftUIListLazyScrollTests`
   pass unchanged.
+- Host, round 4: `LayerSceneSurfaceTests` (4: container views and SwiftUI stacks get no
+  content node, a tall document rasters only around the visible part and keeps it over a
+  small scroll, a shape mask is a clip path that follows the level),
+  `SwiftUIListLiveEdgeTests.testARowLandingDuringAnAnimatedPassSlidesInWithTheRows`,
+  `SwiftUIListLazyScrollTests` (+2: End on varying rows in one press, a notch is three
+  rows), `Win32WindowPolicyTests.testWheelDeltaScalesByTheUsersLinesPerNotch`; the layer
+  scene, hosting, effects and scroll view suites pass unchanged.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame
-  times, memory per line, the live-edge overlap, the busy thread's frames).
+  times, memory per line, the live-edge overlap, the busy thread's frames); round 4
+  re-runs it for the surface trace, the idle paint rate, the landing row, the wheel and
+  End.

@@ -251,6 +251,10 @@ open class CALayer: NSObject, CAMediaTiming {
     public private(set) var _rasterVersion = 0
     /// A number no other layer instance in the process gets (scene node ids; see _nodeID).
     public let _sceneSerial: Int = CALayer._takeSceneSerial()
+    /// The part of the layer a native host rasterises when an ancestor clips most of it
+    /// away (CALayerScene.swift), with a serial that versions the raster when it moves.
+    var _partialRaster: (rect: CGRect, serial: Int)?
+    var _partialRasterSerial: Int { _partialRaster?.serial ?? 0 }
     nonisolated(unsafe) private static var _lastSceneSerial = 0
     private static let _sceneSerialLock = NSLock()
     private static func _takeSceneSerial() -> Int {
@@ -1289,6 +1293,8 @@ open class CALayer: NSObject, CAMediaTiming {
         let subs = p._sublayers.isEmpty ? _sublayers : p._sublayers
         let shadowOn = p._shadowOpacity > 0 && p._shadowColor != nil
         let alphaMask = p._mask != nil && !_maskIsSimpleClip
+        // A clip mask's own opacity dims what it lets through (a shape mask filled at 85 %).
+        let a = alphaMask ? a : a * CGFloat(p._mask?._opacity ?? 1)
         let group = p._opacity < 1 && allowsGroupOpacity && !subs.isEmpty
         // Device pixels per point: the CTM plus the target's backing scale (Windows and
         // Linux keep a window's scale in the target, not the CTM).

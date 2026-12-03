@@ -224,22 +224,86 @@ final class _MaskPrimitive: _Primitive {
         let pf = node.presentedFrame
         maskHost.frame = CGRect(origin: .zero, size: pf.size)
         m.syncBackingViews(in: maskHost, containerFrame: pf)
-        renderMask()
+        if let (path, alpha) = simpleClipPath(of: m, in: pf) { installClip(path, alpha: alpha) } else { renderMask(node: node) }
     }
+
+    /// The last mask installed: a clip path, or the signature of the rasterised hierarchy
+    /// (its backing views' frames). A sync that changes neither installs nothing: a level
+    /// meter whose body re-runs with the same level, or any state change elsewhere in the
+    /// window, used to rasterise every mask again (two offscreen passes each).
+    private var installedClip: (path: Path, alpha: CGFloat)?
+    private var renderedSignature: [CGRect]?
+
+    /// A mask made of one shape filled with one colour (a `Capsule` sized to a level, a
+    /// rounded rectangle) is a clip, not an alpha image: its path in the container's space,
+    /// and the fill's alpha, which the mask keeps as its opacity (the default fill is
+    /// `Color.primary`, the label colour, 85 % black on macOS: a shape mask dims its content
+    /// a little, as SwiftUI's does).
+    private func simpleClipPath(of mask: _ViewNode, in containerFrame: CGRect) -> (Path, CGFloat)? {
+        var leaf: (_ShapeViewPrimitive, _ViewNode)? = nil
+        func visit(_ n: _ViewNode) -> Bool {
+            if let prim = n.primitive, prim.nsView != nil {
+                guard leaf == nil, let shape = prim as? _ShapeViewPrimitive else { return false }
+                leaf = (shape, n)
+                return true
+            }
+            guard n.exiting.isEmpty else { return false }
+            return n.children.allSatisfy(visit)
+        }
+        guard visit(mask), let (shape, n) = leaf, n.runningAnimations.isEmpty else { return nil }
+        guard shape.stroke == nil, !shape.fillStyle.isEOFilled, let fill = shape.fill else { return nil }
+        let style = (fill as? AnyShapeStyle)?.style ?? fill
+        guard let color = style as? Color else { return nil }
+        let alpha = CGFloat(color.resolve(in: n.environment).opacity) * n.presentation.opacity
+        guard alpha > 0.01 else { return nil }
+        let f = n.presentedFrame
+        let local = CGRect(x: f.minX - containerFrame.minX, y: f.minY - containerFrame.minY, width: f.width, height: f.height)
+        guard local.width > 0, local.height > 0 else { return (Path(), alpha) }
+        return (shape.shape.path(in: local), alpha)
+    }
+
+    private func installClip(_ path: Path, alpha: CGFloat) {
+        guard let layer = view.layer else { return }
+        if let installed = installedClip, installed.path == path, installed.alpha == alpha, layer.mask is CAShapeLayer { return }
+        installedClip = (path, alpha)
+        renderedSignature = nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let shape = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+        shape.frame = CGRect(origin: .zero, size: view.bounds.size)
+        shape.path = path.cgPath
+        shape.opacity = Float(alpha)
+        if layer.mask !== shape { layer.mask = shape }
+        CATransaction.commit()
+    }
+
     /// Rasterises the mask hierarchy and installs it as the container layer's mask.
-    private func renderMask() {
+    private func renderMask(node: _ViewNode) {
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0, let layer = view.layer else { return }
+        var views: [NSView] = []
+        maskNode?.collectBackingViews(into: &views)
+        var signature = views.map(\.frame)
+        signature.append(bounds)
+        let animating = maskNode.map { Self.animates($0) } ?? false
+        let stale = views.contains { $0.needsDisplay } || animating
+        if !stale, let rendered = renderedSignature, rendered == signature, !(layer.mask is CAShapeLayer) { return }
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
         maskHost.cacheDisplay(in: maskHost.bounds, to: rep)
         guard let image = rep.cgImage else { return }
+        renderedSignature = signature
+        installedClip = nil
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let mask = layer.mask ?? CALayer()
+        let mask = (layer.mask is CAShapeLayer) || layer.mask == nil ? CALayer() : layer.mask!
         mask.frame = CGRect(origin: .zero, size: bounds.size)
         mask.contentsScale = layer.contentsScale
         mask.contents = image
-        if layer.mask == nil { layer.mask = mask }
+        if layer.mask !== mask { layer.mask = mask }
         CATransaction.commit()
+    }
+
+    private static func animates(_ n: _ViewNode) -> Bool {
+        if !n.runningAnimations.isEmpty { return true }
+        return n.children.contains(where: animates) || n.exiting.contains(where: animates)
     }
 }
 

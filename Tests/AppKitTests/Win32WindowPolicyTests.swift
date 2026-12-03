@@ -85,4 +85,18 @@ final class Win32WindowPolicyTests: XCTestCase {
         XCTAssertEqual(Win32WindowPolicy.showCommand, 8)                  // SW_SHOWNA
         XCTAssertNotEqual(Win32WindowPolicy.showCommand, 1)               // not SW_SHOWNORMAL, which activates
     }
+
+    /// A wheel notch is the user's lines per notch (SPI_GETWHEELSCROLLLINES, default 3), in
+    /// fractions for a high-resolution wheel; WHEEL_PAGESCROLL makes it a page.
+    func testWheelDeltaScalesByTheUsersLinesPerNotch() {
+        XCTAssertEqual(Win32WindowPolicy.wheelScroll(wheelDelta: 120, linesPerNotch: 3).lines, 3)
+        XCTAssertEqual(Win32WindowPolicy.wheelScroll(wheelDelta: -120, linesPerNotch: 3).lines, -3)
+        XCTAssertEqual(Win32WindowPolicy.wheelScroll(wheelDelta: 40, linesPerNotch: 3).lines, 1, accuracy: 0.0001)
+        XCTAssertEqual(Win32WindowPolicy.wheelScroll(wheelDelta: -240, linesPerNotch: 5).lines, -10)
+        XCTAssertFalse(Win32WindowPolicy.wheelScroll(wheelDelta: 120, linesPerNotch: 3).byPage)
+        XCTAssertEqual(Win32WindowPolicy.wheelScroll(wheelDelta: 0, linesPerNotch: 3).lines, 0)
+        let page = Win32WindowPolicy.wheelScroll(wheelDelta: -120, linesPerNotch: 0xFFFF_FFFF)   // WHEEL_PAGESCROLL
+        XCTAssertTrue(page.byPage)
+        XCTAssertEqual(page.lines, -1)
+    }
 }

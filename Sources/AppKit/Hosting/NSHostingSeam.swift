@@ -226,6 +226,10 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
     open override func draw(_ dirtyRect: NSRect) {
         if let gc = NSGraphicsContext.current { _root?.draw(dirtyRect, in: gc) }
     }
+    /// The hosting view itself draws nothing (its root draws no-op; the leaves are backing
+    /// views): no layer content, so no window-sized surface on Windows. A subclass that
+    /// draws is content.
+    open override var _drawsNoLayerContent: Bool { type(of: self) == NSHostingView<Content>.self }
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

@@ -29,6 +29,11 @@ import CoreText
     private var _boundsSize: NSSize? = nil          // nil: bounds track the frame size
     private weak var _superview: NSView?
     private var _subviews: [NSView] = []
+    /// Whether the view draws nothing into its backing layer: a plain `NSView` that only
+    /// holds subviews (its `draw(_:)` is empty and it has no `updateLayer`). A native host
+    /// then gives the layer no surface. Not part of Apple's API; subclasses that are pure
+    /// containers may override it.
+    @MainActor open var _drawsNoLayerContent: Bool { type(of: self) == NSView.self && !wantsUpdateLayer }
     private weak var _window: NSWindow?
     private var _isHidden = false
     private var _needsDisplay = false
@@ -2630,7 +2635,9 @@ import CoreText
 
 // MARK: - Core Animation delegate and host
 
-extension NSView: CALayerDelegate, CALayerHost {
+extension NSView: CALayerDelegate, CALayerHost, _CALayerContentHinting {
+    public var _layerDrawsNoContent: Bool { _drawsNoLayerContent }
+
     /// The backing layer asks the view to draw; `ctx` is in the view's bounds space.
     public func draw(_ layer: CALayer, in ctx: CGContext) {
         guard layer === _layer, !_layerIsHosted else { return }
@@ -2642,13 +2649,17 @@ extension NSView: CALayerDelegate, CALayerHost {
         viewWillDraw()
         let b = bounds
         if wantsDefaultClipping { ctx.clip(to: b) }
-        _dirtyRect = b
+        // The dirty rect is what the context lets through, as AppKit's: a host rasterising
+        // only the visible part of a tall document hands that part, not the whole.
+        let clipBox = ctx.boundingBoxOfClipPath.intersection(b)
+        let dirty = clipBox.isNull || clipBox.isEmpty || clipBox.width > 1e9 ? b : clipBox
+        _dirtyRect = dirty
         NSView._drawObserver?(self)
         // A layer-backed view is entered through its layer, not `_displayHierarchy`: count it
         // entered too, so a walk never reports more views drawn than entered.
         NSView._paintViewsVisited &+= 1
         NSView._paintViewsDrawn &+= 1
-        if wantsUpdateLayer { updateLayer() } else { draw(b) }
+        if wantsUpdateLayer { updateLayer() } else { draw(dirty) }
         _dirtyRect = nil
         NSAppearance.current = previousAppearance
         NSGraphicsContext.current = previous
