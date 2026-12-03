@@ -767,6 +767,23 @@ last ones, so what realized them in `place` there is inferred (the live-edge scr
 re-measure the mismatch now asks for); `APPKITWIN_TRACE` prints `list realized row N in
 place (not in sizeThatFits)` when it happens.
 
+### The point the check was wrong by, and the pixel the rows were
+
+The PC's round 9 came back with the matrix clean (zero `list slot check: row` lines through
+a switch, a maximize and a restore; `list realized row N in place` fired at both, so the
+Windows trigger is the one the host found) but with `slots end at N, the list is M tall` on
+every Combined Log append, M − N = 1.04, and the 1 px jitter still there. The check was
+wrong by the point: it compared the last slot's bottom with the list view's height, and the
+list is legitimately one separator taller than its last slot. It now compares the slot end
+the placement recorded, gap included, and stays quiet while the list node's own frame
+animates (the `.animation` on the List, which the view lags by design). The 0.04 was the
+jitter: a transcript row's text measures 20.037 on the PC, the rows' fractions summed into
+a document 0.037 taller than its rows, and the clip view following the live edge sat at a
+fractional origin for a pass, so every row drew a pixel high for a frame after each landing.
+Rows, slots and the document are now whole points (`_ListRowsPrimitive.wholeHeight`: a row's
+measured height rounded up), as SwiftUI lays text out. The full host suite, the pixel suites
+included, passes unchanged.
+
 ### Left for a later round
 
 The Combined Log switch (~2.3 s) and Home (~1.2 s) at ~490 lines: one layout of a long
@@ -846,6 +863,7 @@ builds, in the round checklist's numbering:
   reproduced the parked rows: rows 25–32 one pitch low before the fix), `ListAppendCostTests`
   (39 measures, 33 placements a line, flat from 100 to 600 lines), the live-edge, lazy,
   scroll and animation suites; the full host suite passes (1,337 tests, 0 failures).
+  With the slot check corrected and whole-point rows: 1,337 tests, 0 failures again.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

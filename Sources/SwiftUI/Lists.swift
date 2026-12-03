@@ -416,6 +416,15 @@ final class _ListRowsPrimitive: _Primitive {
     private(set) var layoutPasses = 0
     /// The slot end a placement last disagreed with its height about (nil: they agreed).
     private var lastHeightMismatch: CGFloat?
+    /// Where the slots ended in the last placement, the last separator included (the slot
+    /// check compares the list view's height with it).
+    private var lastSlotsEnd: CGFloat = 0
+    /// A row's measured height on the point grid, as SwiftUI lays text out: a transcript
+    /// row's text measured 20.037 on the PC, the rows' fractions summed into a document
+    /// 0.037 taller than its rows, and the clip view following the live edge sat at a
+    /// fractional origin for a pass, so every row drew a pixel high for a frame after each
+    /// landing (ADR-0058 round 9's 1 px jitter). Whole rows, whole slots, a whole document.
+    static func wholeHeight(_ h: CGFloat) -> CGFloat { h.isFinite ? (h - 0.001).rounded(.up) : h }
     /// Rows realized, then de-realized again (tests).
     private(set) var derealizedCount = 0
     func refreshBand() {
@@ -647,13 +656,13 @@ final class _ListRowsPrimitive: _Primitive {
             if _ListRowDecorationPrimitive.traits(of: r) != nil {
                 // A decorated row (listRowInsets/Background/Separator) insets itself.
                 let s = r.sizeThatFits(ProposedViewSize(width: rowWidth, height: nil))
-                height += s.height + 1
+                height += Self.wholeHeight(s.height) + 1
                 width = max(width, s.width)
                 continue
             }
             let m = metrics(of: r, index: i)
             let s = r.sizeThatFits(ProposedViewSize(width: rowWidth.map { max(0, $0 - m.leading - m.trailing) }, height: nil))
-            height += s.height + m.top + m.bottom + m.gap
+            height += Self.wholeHeight(s.height) + m.top + m.bottom + m.gap
             width = max(width, s.width + m.leading + m.trailing)
         }
         return CGSize(width: proposal.width.map { $0.isFinite ? max($0, width) : width } ?? width, height: height)
@@ -728,24 +737,26 @@ final class _ListRowsPrimitive: _Primitive {
                 if traits.separatorHidden.contains(.top) { hiddenAbove.insert(i) }
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
                 let s = r.sizeThatFits(ProposedViewSize(width: rect.width, height: nil))
-                r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: s.height).integralIfNeeded)
+                let h = Self.wholeHeight(s.height)
+                r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: h).integralIfNeeded)
                 if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
-                frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: s.height))
+                frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: h))
                 rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
                 rowFrames[slotKey(of: r)] = frames[frames.count - 1]
-                slots[slotKey(of: r)] = s.height + 1
-                y += s.height + 1
+                slots[slotKey(of: r)] = h + 1
+                y += h + 1
                 continue
             }
             let m = metrics(of: r, index: i)
             let available = max(0, rect.width - m.leading - m.trailing)
             let s = r.sizeThatFits(ProposedViewSize(width: available, height: nil))
-            let rowHeight = s.height + m.top + m.bottom
+            let h = Self.wholeHeight(s.height)
+            let rowHeight = h + m.top + m.bottom
             // The row's content sits at its own width against the leading edge (a list
             // row is leading-aligned; a stack given the full width would centre itself).
             let w = min(s.width, available)
             let x = node.environment.layoutDirection == .rightToLeft ? rect.maxX - m.trailing - w : rect.minX + m.leading
-            r.place(in: CGRect(x: x, y: y + m.top, width: w, height: s.height).integralIfNeeded)
+            r.place(in: CGRect(x: x, y: y + m.top, width: w, height: h).integralIfNeeded)
             if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
             frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: rowHeight))
             rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
@@ -768,6 +779,7 @@ final class _ListRowsPrimitive: _Primitive {
         // again with the rows as they now are; the same mismatch twice is left alone, so a
         // list that cannot agree (a row wider than its proposal) does not loop.
         let slotsEnd = (y - rect.minY).rounded(toPlaces: 3)
+        lastSlotsEnd = slotsEnd
         if abs(slotsEnd - rect.height) > 0.5 {
             if lastHeightMismatch != slotsEnd {
                 lastHeightMismatch = slotsEnd
@@ -826,8 +838,10 @@ final class _ListRowsPrimitive: _Primitive {
         for v in view.subviews where !expected.contains(ObjectIdentifier(v)) && !v.isHidden {
             out.append("stray \(type(of: v)) at \(v.frame) belongs to no realized row (or to a row leaving under a removal transition)")
         }
-        if let end = view.rowFrames.last?.maxY, abs(end - view.frame.height) > 1 {
-            out.append("slots end at \(end), the list is \(view.frame.height) tall")
+        // The list view is as tall as the slots, the last separator included; while the list
+        // node's own frame animates (`.animation` on the List), the view lags by design.
+        if let node, node.runningAnimations.allSatisfy({ $0.property != .frame }), abs(lastSlotsEnd - view.frame.height) > 0.5 {
+            out.append("slots end at \(lastSlotsEnd), the list is \(view.frame.height) tall")
         }
         return out
     }
