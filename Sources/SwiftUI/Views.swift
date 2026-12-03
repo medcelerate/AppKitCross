@@ -1839,8 +1839,19 @@ extension Label where Title == Text, Icon == Image {
 
 @MainActor
 final class _ScrollPrimitive: _Primitive {
-    let scroll = NSScrollView(frame: .zero)
-    let document = _ContainerView(frame: .zero)
+    /// Made on first use: a primitive made for a re-run only hands its values to the
+    /// attached one, and made eagerly its scroll view, clip view, scroller and document were
+    /// made and dropped with each re-run (a List's body re-ran for every appended line:
+    /// ADR-0058 round 8).
+    private(set) lazy var scroll: NSScrollView = {
+        let s = NSScrollView(frame: .zero)
+        s.documentView = document
+        s.drawsBackground = false
+        s.hasVerticalScroller = axes.contains(.vertical) && showsIndicators
+        s.hasHorizontalScroller = axes.contains(.horizontal) && showsIndicators
+        return s
+    }()
+    private(set) lazy var document = _ContainerView(frame: .zero)
     var axes: Axis.Set
     var showsIndicators: Bool
     init(axes: Axis.Set, showsIndicators: Bool, content: _AnyViewBox) {
@@ -1848,10 +1859,6 @@ final class _ScrollPrimitive: _Primitive {
         self.showsIndicators = showsIndicators
         super.init()
         children = [content]
-        scroll.documentView = document
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = axes.contains(.vertical) && showsIndicators
-        scroll.hasHorizontalScroller = axes.contains(.horizontal) && showsIndicators
     }
     override var nsView: NSView? { scroll }
     override func update(from other: _Primitive) {

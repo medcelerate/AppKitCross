@@ -115,7 +115,8 @@ public struct ScrollViewReader<Content: View>: View, _PrimitiveView {
 @MainActor
 final class _ScrollViewReaderPrimitive: _Primitive {
     let reader: ScrollViewProxy.Reader
-    private let view = _ContainerView(frame: .zero)
+    /// Made on first use (a re-run's primitive never shows it).
+    private lazy var view = _ContainerView(frame: .zero)
 
     init<Content: View>(node: _ViewNode, content: (ScrollViewProxy) -> Content) {
         // The node's own reader survives updates (the runtime makes a fresh primitive per
@@ -270,10 +271,15 @@ final class _ScrollConfiguredPrimitive: _Primitive {
         // Keep the anchor's point of the content where it is in the view.
         var origin = p.scroll.contentView.bounds.origin
         let wasMaxY = max(0, last.height - visible.height), wasMaxX = max(0, last.width - visible.width)
-        // A view scrolled to the anchored end stays at that end.
-        if anchor.y >= 1, origin.y >= wasMaxY - 1 { origin.y = max(0, doc.height - visible.height) }
+        // A view scrolled to the anchored end stays at that end. A document that shrank has
+        // had the clip view clamp the origin to its new end already: that is the end too.
+        // Compared with the old end alone it read as scrolled away, and the shrink was taken
+        // off again, leaving a live transcript a trimmed row's height above its newest line
+        // for good (Sibyl's matrix columns trim their first line as each one lands).
+        let newMaxY = max(0, doc.height - visible.height), newMaxX = max(0, doc.width - visible.width)
+        if anchor.y >= 1, origin.y >= min(wasMaxY, newMaxY) - 1 { origin.y = newMaxY }
         else { origin.y += anchor.y * (doc.height - last.height) }
-        if anchor.x >= 1, origin.x >= wasMaxX - 1 { origin.x = max(0, doc.width - visible.width) }
+        if anchor.x >= 1, origin.x >= min(wasMaxX, newMaxX) - 1 { origin.x = newMaxX }
         else { origin.x += anchor.x * (doc.width - last.width) }
         origin.y = min(max(0, origin.y), max(0, doc.height - visible.height))
         origin.x = min(max(0, origin.x), max(0, doc.width - visible.width))

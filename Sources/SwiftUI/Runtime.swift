@@ -189,9 +189,12 @@ public final class _ViewNode {
 
     /// Live nodes (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
     nonisolated(unsafe) public static var _live = 0
+    /// Nodes made since launch (cost tests diff it around an operation).
+    nonisolated(unsafe) public static var _made = 0
 
     nonisolated init(box: _AnyViewBox, parent: _ViewNode?, root: _ViewRoot?) {
         _ViewNode._live += 1
+        _ViewNode._made &+= 1
         self.box = box
         self.parent = parent
         self.root = root
@@ -703,6 +706,50 @@ public final class _ViewNode {
         syncFrames(containerFrame: containerFrame, skipsClean: skipsClean)
     }
 
+    /// The fade the wrapper nodes above this one impose through a transition of their own
+    /// (and this node's, when no primitive of its own applies it): the product of their
+    /// `presentation.transition`, up to the nearest ancestor with a backing view, which
+    /// carries its own on that view. A `List` gives a row inserted under an animation the
+    /// default `.opacity` transition on its element node, which has no view; before this,
+    /// that transition ran on the node and reached no view, and the new row was drawn
+    /// opaque over the row it displaced for the first frame (ADR-0058 round 7).
+    /// `_DecorationPrimitive` folds its own node's transition into its view itself.
+    var inheritedTransitionAlpha: CGFloat {
+        func factor(_ n: _ViewNode) -> CGFloat {
+            guard n.transition != nil, !(n.primitive is _DecorationPrimitive) else { return 1 }
+            return min(1, max(0, n.presentation.transition))
+        }
+        var alpha = factor(self)
+        var n = parent
+        while let node = n, node.primitive?.nsView == nil {
+            alpha *= factor(node)
+            n = node.parent
+        }
+        return alpha
+    }
+    /// The backing view carries a wrapper's fade (true once it was set below 1, so it is
+    /// put back to 1 when the fade ends and left alone otherwise: a representable's own
+    /// alpha is its own).
+    var fadedByWrapper = false
+    private func applyInheritedTransition(to v: NSView) {
+        if primitive is _DecorationPrimitive { return }          // folds it into applyPresentation
+        let alpha = inheritedTransitionAlpha
+        guard alpha < 1 || fadedByWrapper else { return }
+        if v.alphaValue != alpha { v.alphaValue = alpha }
+        fadedByWrapper = alpha < 1
+    }
+    /// Puts a wrapper node's transition on the backing views below it now: the pass that
+    /// started it synced them already, and waiting for the first frame tick showed the
+    /// new row opaque for a frame.
+    func applyInheritedTransitionNow() {
+        if let v = primitive?.nsView {
+            if primitive is _DecorationPrimitive { primitive?.didSyncBackingViews(node: self) }
+            else { applyInheritedTransition(to: v) }
+            return
+        }
+        for c in children { c.applyInheritedTransitionNow() }
+    }
+
     func syncFrames(containerFrame: CGRect, skipsClean: Bool = false) {
         if skipsClean, !_ViewNode._noSkipDebug, hasLaidOut, !needsSync { return }
         needsSync = false
@@ -710,6 +757,7 @@ public final class _ViewNode {
             let pf = presentedFrame
             let f = CGRect(x: pf.minX - containerFrame.minX, y: pf.minY - containerFrame.minY, width: pf.width, height: pf.height)
             if v.frame != f { v.frame = f }
+            applyInheritedTransition(to: v)
             // Children of a backing view live inside it, or inside the container the
             // primitive names (a scroll view's document view).
             let inner = primitive?.childContainer ?? v
@@ -727,9 +775,11 @@ func _sameEnvironment(_ a: EnvironmentValues, _ b: EnvironmentValues) -> Bool {
     a.storage.keys == b.storage.keys && a._objects.count == b._objects.count && a._generation == b._generation
 }
 
-/// A leaf value a forced pass may keep: an equal `Text` (its value is all it draws).
+/// A value a forced pass may keep: an equal `Text` (its value is all it draws), or a
+/// composite view (or `.id` wrapper) whose stored properties are all equal
+/// (ViewEquality.swift: an appended line no longer re-runs every realized row's body).
 @MainActor func _sameLeafValue(_ a: _AnyViewBox, _ b: _AnyViewBox) -> Bool {
-    guard a.viewType == Text.self, b.viewType == Text.self, let x = a.value as? Text, let y = b.value as? Text else { return false }
+    guard a.viewType == Text.self, b.viewType == Text.self, let x = a.value as? Text, let y = b.value as? Text else { return _sameViewValue(a, b) }
     return x == y
 }
 
@@ -1216,6 +1266,7 @@ public final class _ViewRoot: NSHostingRoot {
                 n.presentation.transition = 0
                 n.animate(.transition, from: [0], to: [1], with: anim)
                 n.primitive?.didSyncBackingViews(node: n)
+                n.applyInheritedTransitionNow()     // a row that is its own element (a bare Text) included
             }
             n.insertedThisPass = false
         }

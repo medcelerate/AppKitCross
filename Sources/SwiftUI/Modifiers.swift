@@ -194,7 +194,7 @@ final class _DecorationPrimitive: _Primitive {
         case .bottom: edgeOffset.height = size.height
         case nil: break
         }
-        let opacity = p.opacity * (spec.opacity + (1 - spec.opacity) * t)
+        let opacity = p.opacity * (spec.opacity + (1 - spec.opacity) * t) * node.inheritedTransitionAlpha
         let scale = CGSize(width: p.scale.width * (spec.scale + (1 - spec.scale) * t), height: p.scale.height * (spec.scale + (1 - spec.scale) * t))
         let offset = CGSize(width: p.offset.width + (spec.offset.width + edgeOffset.width) * (1 - t), height: p.offset.height + (spec.offset.height + edgeOffset.height) * (1 - t))
         let anchor = t < 1 && spec.scale != 1 ? spec.scaleAnchor : style.anchor

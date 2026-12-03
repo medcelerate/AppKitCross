@@ -432,10 +432,18 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
                 let line = model.lines.last!
                 guard let node = root.firstNode(where: { $0.box.id == AnyHashable(line) }) else { return XCTFail("no node for \(line)") }
                 XCTAssertLessThan(node.presentation.transition, 0.5, "the new line starts faded")
+                // The fade has to reach the row's views before anything paints: the element
+                // node has no view of its own, and the PC's first frame of a landing showed
+                // the new line opaque over the line it displaced (round 7).
+                var views: [NSView] = []
+                node.collectBackingViews(into: &views)
+                XCTAssertFalse(views.isEmpty, "the row has backing views")
+                for v in views { XCTAssertLessThan(v.alphaValue, 0.5, "\(type(of: v)) starts faded before the first tick") }
                 advance(1.0 / 20)
                 XCTAssertGreaterThan(node.presentation.transition, 0)
                 advance(1.5)
                 XCTAssertEqual(node.presentation.transition, 1, accuracy: 0.001, "and is fully shown when the animation ends")
+                for v in views { XCTAssertEqual(v.alphaValue, 1, accuracy: 0.001, "\(type(of: v)) is opaque when the fade ends") }
                 model.landOne(animated: false)
                 settle(host)
                 guard let plain = root.firstNode(where: { $0.box.id == AnyHashable(model.lines.last!) }) else { return XCTFail("no node") }

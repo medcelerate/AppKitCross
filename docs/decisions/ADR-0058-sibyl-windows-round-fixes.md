@@ -597,6 +597,127 @@ authoritative answer and needs Evan at the PC.
 Round 6's list; a window opacity seam for the popover's fade; the parent's activation lag
 from an inactive window; the Matrix doubled rows if they survive painted frames.
 
+## Round 8: the fade that reached no view, what the heap trace said, what each line costs
+
+The PC's round 7 (56b0ba7 + cb2a6fc): paints during springs and the meter's spring fixed,
+popover still in place. Left: the meter still held 150–230 ms once per landing with a
+15–24 px drop after; a paired landing's first frame still showed both lines at one y,
+fully drawn; the Matrix view after a switch showed a band of blank slots and two lines
+drawn in each of the bottom slots, for 20 s and more; the heap grew ~3.7 MB a line while
+the live counts stayed flat; and the `views` counter read 136k, which no app has.
+
+### The counter
+
+`NSView.init(frame:)` incremented `_liveCount` twice and `deinit` decremented once, so the
+figure was live views plus every view ever made. Read as what it was, the PC's run created
+~10.7k views a minute in steady state, ~5 per frame tick, with nothing but lines landing.
+Fixed; round 8's trace reads live views.
+
+### The fade that reached no view
+
+Round 7 gave a row inserted under an animation the default `.opacity` transition on its
+element node. The transition ran (`animate _IdentifiedView<TranscriptRow> transition`),
+but a transition is applied to a view by `_DecorationPrimitive.applyPresentation`, and the
+element node has no primitive: nothing read it, and the row was drawn opaque over the line
+it displaced, as before. A backing view now carries the product of the transitions of the
+wrapper nodes above it, up to the nearest ancestor with a view of its own
+(`_ViewNode.inheritedTransitionAlpha`, applied in `syncFrames`; `_DecorationPrimitive`
+multiplies it into its own alpha), and the pass that starts an insertion transition puts
+that alpha on the views at once rather than at the first frame tick, which on the PC was
+after the first paint. The live-edge test now asserts the row's `_TextView`s are below
+half alpha before the first tick and opaque when the fade ends; it failed at 1.0 before the
+fix, the PC's frame exactly.
+
+### What the heap trace said
+
+Evan ran the WPR heap trace over 94 lines. Outstanding at the end: 54 MB in 877k
+allocations, against 266 MB of committed heap extents: the retained growth is heap
+commit under churn, about five times the live bytes, not a live-object leak, and the
+flat `_ViewNode`/`CALayer` counts agree. The churn by total bytes: 477 MB of
+`std::vector` regrowth under `whisper_pcm_to_mel_with_state` (Sibyl's vendored
+whisper.cpp 1.9.5; its FFT already uses the global sin/cos table, so the growing vector
+is elsewhere in the mel path and wants the PC's full stack); 208 MB in 105 `AVAudioPCMBuffer`s
+of ~2 MB each from Sibyl's whisper pump; 69 MB in 21k calls of this package's
+`CATransform3D.rows`, the row arrays `CATransform3DConcat` and `CATransform3DInvert` built
+for every layer's scene transform; 63 MB in a million small `AVAudioPCMBuffer`s from the
+AVFAudio tap delivery. Of these, this round: `CATransform3DConcat` is written out in
+the 16 products and `CATransform3DInvert` takes the closed form for affine matrices
+(no array either way; the general 4×4 keeps the elimination); the pump allocates its two
+PCM buffers once (Sibyl d5102c4). The tap's per-callback buffers and the mel vector are
+listed for later. The caveat the PC gave stands: heap tracing turns the low-fragmentation
+heap off and slowed the UI ~20×, so the traced window understates steady-state growth.
+
+### The Matrix columns
+
+A host test (`SwiftUIListMatrixSwitchTests`, four cases) rebuilds Sibyl's matrix: a model
+switching from a 400-line combined list to a `GeometryReader` → horizontal `ScrollView` →
+`HStack` of two columns, each a header over a `ScrollViewReader`/`List` with sentinels,
+`ForEach` of the last 120 lines in wrapping rows, `.defaultScrollAnchor(.bottom)` and a
+`scrollTo` on appear, with the switch alone, the scroll before the first pass, a resize in
+the switch turn and a short log. After the switch, a few frames later and after four
+appends it asserts the realized rows' views are in document order without overlap or
+holes, the visible rect is filled from its top, the list's height is the end of its
+slots, every view sits in a slot and the window's pixels equal a forced full repaint
+(scroll-by-copy runs in host Core too). The layout holds on the host: the overprint did
+not reproduce. What the test did catch: `defaultScrollAnchor(.bottom, for: .sizeChanges)`
+compared the clip origin with the old end only when the document shrank; the clip view
+had clamped it to the new end already, so the column read as scrolled away and the shrink
+was taken off twice, leaving each column a trimmed row above its newest line for good
+(`_ScrollConfiguredPrimitive.applyAnchor` now takes the smaller of the two ends as "at the
+end"). For the PC, `_ListRowsPrimitive.slotMismatches()` prints a `list slot check:` line
+under `APPKITWIN_TRACE` whenever a realized row's view lies outside its slot or above the
+row before it, a view in the list belongs to no row, or the slots do not add up to the
+list's height: lines while the doubled rows show mean a layout fault only Windows
+triggers (DirectWrite heights changing between passes); none means the views are right
+and the composition is stale, and the suspect is then the Win32 layer scene's per-layer
+surfaces and visual offsets around a switch that creates 138 surfaces in one commit
+(`win32 scene` lines). `APPKITWIN_FULL_LAYOUT=1` separates a skipped placement from both.
+
+### What each line cost
+
+A host test (`ListAppendCostTests`) appends ten lines into a 100-line and a 600-line
+transcript list at its live edge and counts the pass, not the clock: measurements that
+missed their memo, placements, views created, root layouts. Before: 1,932 measures, 663
+placements and 15 new views per line at 100 lines (1,365 / 474 / 15 at 600). The cost
+followed the realized rows, not the total, which is why the PC saw it grow from 80 to
+450 lines: at 100 lines every row is realized, at 600 about seventy are, and on the PC the
+band holds two to three hundred. Three causes:
+
+- **Every realized row re-ran its body for every line.** The List's body re-runs for the
+  model change, and `reconcile` kept a forced child's body only for an equal `Text`; every
+  other row re-ran, re-made its stack and frame primitives and was measured again, on the
+  PC through DirectWrite. SwiftUI compares a view's stored properties when its parent
+  re-runs and skips the body of a view whose inputs did not change; `_sameViewValue`
+  (`ViewEquality.swift`) does that for composite views and the `.id` wrapper: `Equatable`
+  members by `==`, objects by identity, structs, tuples, optionals and arrays member by
+  member; a closure, a non-`Equatable` enum or any `DynamicProperty` counts as changed, so
+  such a view re-runs as before.
+- **Throwaway views on every re-run.** Primitives built their views eagerly and then only
+  handed their values to the attached primitive: each List body re-run made and dropped an
+  `NSScrollView`, its clip view and scroller, the document container, a `_ListView` and
+  the reader's container. That is the PC's five views per frame tick, and each raised UI
+  Automation structure events. `_ScrollPrimitive`, `_ListRowsPrimitive` and
+  `_ScrollViewReaderPrimitive` now make their views when attached.
+- **`_ListView.draw` filled a separator for every row on every paint**, O(lines) per fade
+  frame; it now finds the rows in the dirty rect by binary search.
+
+After: 51 measures, 36 placements and 3 views per line at both 100 and 600 lines; the test
+bounds those absolutely and asserts no growth. Still O(total lines) per line and left
+alone: boxing and reconciling every `ForEach` element, `rowEntries`/`rowValues` and the
+separator diff (18 ms at 600 lines on the host, 32–40 at 2,000), and `advanceAnimations`
+visiting every node each tick (1 ms at 600). A `scrollTo` that invalidated the layout
+instead of re-running the reader's content would save the second List body re-run per
+line but exposed a stale List size memo when `place` realizes rows at heights other than
+the estimate (the list measured 6,794 while its slots ended at 6,843); that belongs with
+realization and is listed for later.
+
+### Left for a later round
+
+The Matrix overprint if `list slot check` stays silent (then the Win32 scene); the O(total)
+per-line work above; the keep margin (realized rows reach ~70 at the live edge on the
+host, more on the PC's taller window); the tap's per-callback `AVAudioPCMBuffer`s and the
+mel vector (Sibyl); round 6's list.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -655,6 +776,14 @@ builds, in the round checklist's numbering:
   rows still slide), `SwiftUIListLiveEdgeTests.testALineLandingUnderAnAnimationFadesIn`;
   the live-edge, animation, popover and surface suites pass; the full host suite passes
   (1,327 tests, 0 failures). The frame presentation on Win32 compiles and shows only on the PC.
+- Host, round 8: `SwiftUIListLiveEdgeTests.testALineLandingUnderAnAnimationFadesIn` now
+  asserts the row's views are below half alpha before the first tick (1.0 before the fix);
+  `ListAppendCostTests` (51 measures, 36 placements, 3 views a line at 100 and at 600
+  lines; 1,932 / 663 / 15 before; a changed row still re-runs);
+  `SwiftUIListMatrixSwitchTests` (four cases: Sibyl's matrix after a switch with 400 lines,
+  the scroll before the first pass, a resize in the switch turn, a short log; all four
+  failed on the anchor bug before the fix); the full host suite passes (1,333 tests, 0 failures). The
+  transform and counter changes have no Windows-only path.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

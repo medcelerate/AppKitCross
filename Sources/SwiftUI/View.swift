@@ -166,7 +166,7 @@ extension View {
     public func id<ID: Hashable>(_ id: ID) -> some View { _IdentifiedView(content: self, id: AnyHashable(id)) }
 }
 
-struct _IdentifiedView<Content: View>: View, _PrimitiveView {
+struct _IdentifiedView<Content: View>: View, _PrimitiveView, _ComparedByValue {
     typealias Body = Never
     let content: Content
     let id: AnyHashable

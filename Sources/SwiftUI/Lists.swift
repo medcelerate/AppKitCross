@@ -218,8 +218,18 @@ final class _ListView: NSView, NSSelectorHandling {
             }
         }
         NSColor.separatorColor.setFill()
-        for (i, f) in rowFrames.enumerated().dropLast() where !sidebar && (!selectedRows.contains(i) || !selectedRows.contains(i + 1)) && !supplementaryRows.contains(i) && !supplementaryRows.contains(i + 1) && !hiddenSeparatorsBelow.contains(i) && !hiddenSeparatorsAbove.contains(i + 1) {
-            NSBezierPath.fill(NSRect(x: f.minX, y: f.maxY, width: f.width, height: 1))
+        // Only the separators in the dirty rect (rows are in y order): a paint of the line
+        // just appended to a 2,000-line transcript filled 2,000 clipped-away separators
+        // (ADR-0058 round 8: each frame of the new row's fade cost O(lines)).
+        var lo = 0, hi = rowFrames.count
+        while lo < hi { let mid = (lo + hi) / 2; if rowFrames[mid].maxY + 1 < dirtyRect.minY { lo = mid + 1 } else { hi = mid } }
+        var i = lo
+        while i < rowFrames.count - 1, rowFrames[i].maxY <= dirtyRect.maxY {
+            let f = rowFrames[i]
+            if !sidebar && (!selectedRows.contains(i) || !selectedRows.contains(i + 1)) && !supplementaryRows.contains(i) && !supplementaryRows.contains(i + 1) && !hiddenSeparatorsBelow.contains(i) && !hiddenSeparatorsAbove.contains(i + 1) {
+                NSBezierPath.fill(NSRect(x: f.minX, y: f.maxY, width: f.width, height: 1))
+            }
+            i += 1
         }
         if let g = dropGap, !rowFrames.isEmpty {
             let y = g < rowFrames.count ? rowFrames[g].minY : rowFrames[rowFrames.count - 1].maxY
@@ -313,7 +323,17 @@ final class _ListView: NSView, NSSelectorHandling {
 
 @MainActor
 final class _ListRowsPrimitive: _Primitive {
-    let view = _ListView(frame: .zero)
+    /// Made on first use: the primitive a re-run of the List's body makes only hands its
+    /// values to the attached one (`update(from:)`), and making its view eagerly made and
+    /// dropped a `_ListView` (and, in `_ScrollPrimitive`, a scroll view, clip view, scroller
+    /// and document) for every line a transcript appended (ADR-0058 round 8).
+    private(set) lazy var view: _ListView = {
+        let v = _ListView(frame: .zero)
+        v.sidebar = sidebar
+        v.onKeyChange = { [weak self] in self?.refreshHighlight() }
+        v.onScroll = { [weak self] in self?.scrolled() }
+        return v
+    }()
     var selection: _ListSelection?
     let rowInset: CGFloat
     let rowPadding: CGFloat
@@ -502,13 +522,13 @@ final class _ListRowsPrimitive: _Primitive {
         self.rowPadding = rowPadding
         self.sidebar = sidebar
         super.init()
-        view.sidebar = sidebar
-        view.onKeyChange = { [weak self] in self?.refreshHighlight() }
-        view.onScroll = { [weak self] in self?.scrolled() }
         children = [content]
-        wireView()
     }
     override var nsView: NSView? { view }
+    override func attach(to node: _ViewNode) {
+        super.attach(to: node)
+        wireView()
+    }
     override func update(from other: _Primitive) {
         super.update(from: other)
         guard let o = other as? _ListRowsPrimitive else { return }
@@ -743,7 +763,47 @@ final class _ListRowsPrimitive: _Primitive {
         }
         refreshHighlight()
     }
-    override func didSyncBackingViews(node: _ViewNode) { refreshHighlight(); syncLineScroll() }
+    override func didSyncBackingViews(node: _ViewNode) {
+        refreshHighlight(); syncLineScroll()
+        if NSView._traceInvalidation { for line in slotMismatches() { NSView._trace("list slot check: \(line)") } }
+    }
+
+    /// Where the views disagree with the layout just synced, as trace lines (none when they
+    /// agree): a realized row's view outside its slot or above the end of the row before
+    /// it, a view in the list that belongs to no realized row, slots that do not fill the
+    /// list. Rows mid-animation are skipped (their views are presented elsewhere on purpose).
+    /// The PC's matrix switch (ADR-0058 round 8) showed blank slots and two lines drawn in
+    /// one slot that the host lays out cleanly; with `APPKITWIN_TRACE` this tells a layout
+    /// fault (lines here) from a paint fault (no lines, stale pixels).
+    func slotMismatches() -> [String] {
+        var out: [String] = []
+        var expected = Set<ObjectIdentifier>()
+        var previousEnd: CGFloat = -.infinity
+        for (i, r) in rowNodes.enumerated() where !r.isDeferred {
+            var nodes: [_ViewNode] = []
+            Self.backingNodes(of: r, into: &nodes)
+            for n in nodes { if let v = n.primitive?.nsView { expected.insert(ObjectIdentifier(v)) } }
+            guard view.rowFrames.indices.contains(i), Self.frameAnimation(in: r) == nil else { continue }
+            let slot = view.rowFrames[i]
+            var end = previousEnd
+            for n in nodes {
+                guard let v = n.primitive?.nsView, v.isDescendant(of: view), !v.isHidden else { continue }
+                let f = v.convert(v.bounds, to: view)
+                if f.minY < slot.minY - 0.5 || f.maxY > slot.maxY + 0.5 || f.minY < previousEnd - 0.5 {
+                    out.append("row \(i) \(type(of: v)) at \(f) outside its slot \(slot) (row above ends at \(previousEnd))")
+                }
+                end = max(end, f.maxY)
+            }
+            previousEnd = end
+        }
+        for v in view.subviews where !expected.contains(ObjectIdentifier(v)) && !v.isHidden {
+            out.append("stray \(type(of: v)) at \(v.frame) belongs to no realized row (or to a row leaving under a removal transition)")
+        }
+        if let end = view.rowFrames.last?.maxY, abs(end - view.frame.height) > 1 {
+            out.append("slots end at \(end), the list is \(view.frame.height) tall")
+        }
+        return out
+    }
 
     // MARK: Rows inserted mid-animation
 

@@ -745,10 +745,13 @@ import CoreText
         _frame = frameRect
         super.init()
         NSView._liveCount += 1
-        NSView._liveCount += 1
+        NSView._createdCount &+= 1
     }
     /// Live views (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
     nonisolated(unsafe) public static var _liveCount = 0
+    /// Views made since launch (cost tests diff it around an operation: `_liveCount` nets
+    /// creations against deinits and hides churn).
+    nonisolated(unsafe) public static var _createdCount = 0
     /// What another module adds to the once-a-second live objects line (SwiftUI's node
     /// count), as "N view nodes, ".
     nonisolated(unsafe) public static var _liveTraceExtra: (() -> String)?
