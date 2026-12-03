@@ -506,7 +506,7 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testPopAnimationSlidesOutOfTheAnchorOnTheDisplayLink() {
+    func testPopAnimationFadesInPlaceOnTheDisplayLink() {
         MainActor.assumeIsolated {
             NSPopover._animationDuration = 0.2
             defer { NSPopover._animationDuration = 0 }
@@ -522,16 +522,59 @@ final class PopoverTests: XCTestCase, @unchecked Sendable {
             let p = makePopover(.applicationDefined, delegate: d)
             p.animates = true
             p.show(relativeTo: v.bounds, of: v, preferredEdge: .minY)
+            let pw = p._window!
             let final = p._placement!.frame
-            XCTAssertEqual(p._window!.frame, final.offsetBy(dx: 0, dy: 8), "starts into the anchor")
+            XCTAssertEqual(pw.frame, final, "in place from the first frame")
+            XCTAssertEqual(pw.alphaValue, 0, "starts transparent")
             XCTAssertFalse(log.events.contains("delegate didShow"), "didShow waits for the animation")
-            clock = 100.1; CARuntime.tick()
-            XCTAssertLessThan(p._window!.frame.minY, final.minY + 8)
-            XCTAssertGreaterThan(p._window!.frame.minY, final.minY)
+            var last: CGFloat = 0
+            for now in [100.05, 100.1, 100.15] {
+                clock = now; CARuntime.tick()
+                XCTAssertEqual(pw.frame, final, "never offset at \(now)")
+                XCTAssertGreaterThan(pw.alphaValue, last, "alpha rises at \(now)")
+                XCTAssertLessThan(pw.alphaValue, 1)
+                last = pw.alphaValue
+            }
+            XCTAssertFalse(log.events.contains("delegate didShow"))
             clock = 100.3; CARuntime.tick()
-            XCTAssertEqual(p._window!.frame, final)
-            XCTAssertTrue(log.events.contains("delegate didShow"))
+            XCTAssertEqual(pw.frame, final)
+            XCTAssertEqual(pw.alphaValue, 1, "ends fully opaque")
+            XCTAssertEqual(log.events.filter { $0 == "delegate didShow" }.count, 1)
+            clock = 100.4; CARuntime.tick()
+            XCTAssertEqual(log.events.filter { $0 == "delegate didShow" }.count, 1, "completion runs once")
             p.close()
+            w.close()
+        }
+    }
+
+    func testPopFadeStopsCleanlyWhenClosedMidAnimation() {
+        MainActor.assumeIsolated {
+            NSPopover._animationDuration = 0.2
+            defer { NSPopover._animationDuration = 0 }
+            let savedNow = CARuntime.now
+            var clock: CFTimeInterval = 100
+            CARuntime.now = { clock }
+            defer { CARuntime.now = savedNow }
+            let w = makeWindow()
+            let v = NSView(frame: NSRect(x: 100, y: 100, width: 60, height: 20))
+            w.contentView!.addSubview(v)
+            let log = Log()
+            let d = Delegate(log: log)
+            let p = makePopover(.applicationDefined, delegate: d)
+            p.animates = true
+            p.show(relativeTo: v.bounds, of: v, preferredEdge: .minY)
+            let pw = p._window!
+            clock = 100.05; CARuntime.tick()
+            XCTAssertLessThan(pw.alphaValue, 1)
+            p.close()
+            XCTAssertFalse(p.isShown)
+            XCTAssertEqual(pw.alphaValue, 1, "the fade ends at full alpha")
+            XCTAssertLessThanOrEqual(log.events.filter { $0 == "delegate didShow" }.count, 1)
+            let alphaAfterClose = pw.alphaValue
+            let count = log.events.count
+            clock = 100.3; CARuntime.tick()
+            XCTAssertEqual(pw.alphaValue, alphaAfterClose, "no step after close")
+            XCTAssertEqual(log.events.count, count, "no events after close")
             w.close()
         }
     }

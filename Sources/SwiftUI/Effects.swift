@@ -247,7 +247,14 @@ final class _MaskPrimitive: _Primitive {
             guard n.exiting.isEmpty else { return false }
             return n.children.allSatisfy(visit)
         }
-        guard visit(mask), let (shape, n) = leaf, n.runningAnimations.isEmpty else { return nil }
+        // A frame or opacity animation on the shape keeps the clip: the path is taken from
+        // the presented frame and the alpha from the presented opacity, so it follows each
+        // tick. (A transcript appended under a spring reaches a meter's capsule through the
+        // root transaction; rasterising the mask on every tick of that spring, through a
+        // software offscreen, was a quarter of the PC's UI thread.) Any other animation (a
+        // scale or rotation) still needs the raster, which draws the presented transform.
+        guard visit(mask), let (shape, n) = leaf,
+              n.runningAnimations.allSatisfy({ $0.property == .frame || $0.property == .opacity }) else { return nil }
         guard shape.stroke == nil, !shape.fillStyle.isEOFilled, let fill = shape.fill else { return nil }
         let style = (fill as? AnyShapeStyle)?.style ?? fill
         guard let color = style as? Color else { return nil }

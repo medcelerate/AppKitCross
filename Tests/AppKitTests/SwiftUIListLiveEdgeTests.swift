@@ -58,12 +58,26 @@ private struct _LiveList: View {
         lines.append(contentsOf: ["Timeline row \(next)", "Timeline row \(next + 1)"])
         next += 2
     }
+    /// One line landing in its own change (Sibyl's two channels deliver independently),
+    /// under `withAnimation` when `animated`. `aboveLast`: the line arrived late (an
+    /// earlier session offset) and is inserted above the line that landed before it.
+    func landOne(animated: Bool, aboveLast: Bool = false) {
+        let apply = {
+            self.lines.removeFirst()
+            let line = "Timeline row \(self.next)"
+            if aboveLast { self.lines.insert(line, at: self.lines.count - 1) } else { self.lines.append(line) }
+            self.next += 1
+        }
+        if animated { withAnimation(.linear(duration: 1)) { apply() } } else { apply() }
+    }
 }
 private struct _TrimmedList: View {
     let model: _TrimmedModel
+    /// Off: the changes carry their own transactions (`withAnimation`), as Sibyl's do.
+    var implicit = true
     var body: some View {
         List { ForEach(model.lines, id: \.self) { Text($0) } }
-            .animation(.linear(duration: 1), value: model.lines)
+            .animation(implicit ? .linear(duration: 1) : nil, value: model.lines)
     }
 }
 
@@ -242,14 +256,14 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
     // MARK: Two lines landing in one change (PC round 4 of ADR-0058)
 
     /// Hosts a 12-row trimmed timeline and runs `script` with a clock the caller steps.
-    @MainActor private func withTrimmedList(_ script: (_TrimmedModel, NSHostingView<_TrimmedList>, HostWindow, _ advance: (CFTimeInterval) -> Void) -> Void) {
+    @MainActor private func withTrimmedList(implicit: Bool = true, _ script: (_TrimmedModel, NSHostingView<_TrimmedList>, HostWindow, _ advance: (CFTimeInterval) -> Void) -> Void) {
         var clock: CFTimeInterval = 100
         let saved = CARuntime.now
         CARuntime.now = { clock }
         defer { CARuntime.now = saved }
         let model = _TrimmedModel(12)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        let h = NSHostingView(rootView: _TrimmedList(model: model))
+        let h = NSHostingView(rootView: _TrimmedList(model: model, implicit: implicit))
         window.contentView = h
         window.makeKeyAndOrderFront(nil)
         let host = window._platformWindow as! HostWindow
@@ -352,6 +366,64 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
                     XCTAssertEqual(end[line]!.minY, slots[slots.count - 4 + k].minY, accuracy: 0.5, "\(line) ends in the slot row \(8 + k) had")
                 }
             }
+        }
+    }
+
+    // MARK: Two lines landing in two changes (PC round 5 of ADR-0058)
+
+    /// Runs two single-line landings as two root updates, `gap` seconds apart (0: the same
+    /// frame, no clock tick between them), and checks the pack on every frame after the
+    /// second, then that every row ends in its slot.
+    @MainActor private func landTwo(secondAboveFirst: Bool, secondAnimated: Bool = true, gap: Int = 0) {
+        withTrimmedList(implicit: false) { model, h, host, advance in
+            let before = timelineFrames(h)
+            let slots = model.lines.map { before[$0]! }
+            let pitch = abs(slots[1].minY - slots[0].minY)
+            XCTAssertGreaterThan(pitch, 4)
+            model.landOne(animated: true)
+            settle(host)
+            assertPack(model, h, pitch: pitch, "as the first line lands")
+            for step in 0..<gap {
+                advance(1.0 / 20)
+                assertPack(model, h, pitch: pitch, "\(step + 1) frames after the first line")
+            }
+            model.landOne(animated: secondAnimated, aboveLast: secondAboveFirst)
+            settle(host)
+            assertPack(model, h, pitch: pitch, "as the second line lands")
+            for step in 1...12 {
+                advance(1.0 / 20)
+                assertPack(model, h, pitch: pitch, "\(step) frames after the second line")
+            }
+            advance(1.5)
+            assertPack(model, h, pitch: pitch, "after the animations")
+            let end = timelineFrames(h)
+            for (k, line) in model.lines.enumerated() {
+                XCTAssertEqual(end[line]?.minY ?? -1, slots[k].minY, accuracy: 0.5, "\(line) ends in slot \(k)")
+            }
+        }
+    }
+
+    func testTwoLinesLandingInTwoChangesInOneFrameKeepThePack() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { landTwo(secondAboveFirst: false) }
+    }
+    func testTwoLinesLandingInTwoChangesAFewFramesApartKeepThePack() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { landTwo(secondAboveFirst: false, gap: 3) }
+    }
+    func testALateLineInsertedAboveTheLineJustLandedKeepsThePack() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { landTwo(secondAboveFirst: true) }
+    }
+    func testALateLineInsertedAboveARidingLineKeepsThePack() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { landTwo(secondAboveFirst: true, gap: 3) }
+    }
+    func testAnUnanimatedLineLandingWhileTheRowsSlideEndsInItsSlot() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            landTwo(secondAboveFirst: false, secondAnimated: false, gap: 3)
+            landTwo(secondAboveFirst: true, secondAnimated: false, gap: 3)
         }
     }
 }

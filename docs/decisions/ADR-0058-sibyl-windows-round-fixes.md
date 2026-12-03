@@ -422,6 +422,103 @@ of 57 ms on every open (a per-window DirectWrite cache); Settings' Remove droppi
 rapid clicks and its window not resizing; the maximize/restore paints at 2,812 lines
 (323 surfaces, 66 MB maximized) and the list keeping its top offset after a restore.
 
+## Round 6: the mask under the spring, two lines out of order, the popover in place
+
+PC round 5 (release build, d08ff77, Sibyl 2d0caea) passed the meters and the popover's
+parent, and left four things: the two new rows still overlapping, the process heap
+growing 3.6–3.9 MB a line, the UI thread's tick spent in layout (70 %), mask rendering
+on the software rasteriser (24 %) and accessibility pushes (20 %), and the popover
+opening with motion again.
+
+### The meter's mask under the transcript's spring
+
+A meter paint still took ~10 ms of Direct2D with only 1.9 ms in any shim call, with four
+offscreen passes and four bitmap uploads per paint, and the WPR sample put a quarter of
+the UI thread in `_MaskPrimitive.renderMask`: `Win32Offscreen.makeImage` through
+`NSView.cacheDisplay`, on `D3D10Warp.dll`. So the meters' masks were being rasterised,
+not clipped, during appends. The clip-path shortcut of round 5 stepped aside whenever the
+mask's shape had a running animation, and the shape had one: a `withAnimation` anywhere
+in a pass (the transcript's spring on every append) is the root's `transactionAnimation`,
+which `effectiveAnimation` hands to every frame change in that pass, the capsule's
+included. For the spring's whole duration, every tick re-rendered both meters through a
+WIC render target (a software Direct2D device each time) and uploaded the result.
+
+`simpleClipPath` now keeps the clip when the shape's running animations are `.frame` or
+`.opacity` only: the path comes from the presented frame and the alpha from the presented
+opacity, so it follows each tick; a scale or rotation still takes the raster, which draws
+the presented transform. `LayerSceneSurfaceTests.testAnimatedShapeMaskStaysAClipPath`
+animates a level under `withAnimation(.linear)` and checks the mask is a `CAShapeLayer`
+with a growing path on each of four frames.
+
+The spring reaching the capsule at all is the remaining fidelity gap: on macOS, a
+`withAnimation` animates only the changes made inside its body, and the level bar would
+not overshoot. `ownChangeAnimation` (round 1) scopes a node's own values this way;
+`effectiveAnimation`, used for frames, still falls back to the root's transaction, because
+a row whose text re-ran unanimated in the same pass as an animated trim must still slide
+with the pack. A per-cause attribution is for a later round; the PC should say whether
+the level bar visibly overshoots while lines land.
+
+### Where the heap growth may come from
+
+The PC's `!address` put the growth in ordinary small heap allocations (segment memory
+1.86 → 4.06 GB over ~615 lines; the 23 large blocks, 753 MB, identical at 500 and 1,115
+lines), with the compositor scene flat at 220 surfaces, and growth per line, not per
+hour of silence. Lines land while someone speaks, and while someone speaks the meters
+animate under each append's spring, so "per line" and "per second of rendered masks"
+were the same measurement. Each rendered mask made a WIC bitmap, a software render
+target and a readback buffer; freed, those still churn the NT heap, whose free-list walk
+(`RtlpFindEntry`, 11.6 % inclusive) the sample also showed. With the clip kept under
+animation none of that happens, so round 6 measures first: if the growth persists with
+the masks clipped, it is something else and needs the UMDH diff the round-5 UAC prompt
+cancelled.
+
+### Two lines out of order
+
+Reproduced on the host once the test did what Sibyl's two channels do. Sibyl inserts a
+segment by its session offset (`insertIntoTimeline`), so the second channel's line can go
+in *above* the line that landed a moment earlier, while that line is still riding the
+trim's slide. The earlier line's slot does not change (one row trimmed above it, one
+inserted above it), so it kept its old ride; the new line rode the row above's new, larger
+slide, which put it on the very frame the earlier line still showed. Both drawn at one y,
+then a fraction of a pitch apart until both settled: the PC's frames.
+
+`_ListRowsPrimitive.place` now carries the ride down the pack: once a new row has ridden
+the lead in a pass, every row placed below it rides too, unless `rides(_:along:)` finds it
+already moving with the lead (same start, same offset). A second cause came out of the
+same tests: a row moved *without* an animation while its `.frame` animation runs (an
+unanimated append mid-slide) kept the running animation heading for the stale frame and
+ended a row off. `_ViewNode.place(in:)` now shifts the running animation's from, to and
+presented frame by the move's delta, as SwiftUI's additive animations do. Five tests in
+`SwiftUIListLiveEdgeTests` check every frame for overlap and pitch and every row's final
+slot: two lines in two changes in one frame and a few frames apart, a late line inserted
+above the line just landed and above a riding line, and an unanimated line landing
+mid-slide. Before the fix the out-of-order and unanimated ones failed on 127 frames.
+
+### The popover in place
+
+The popover opened 8 px into its anchor and slid out over ~130 ms: `_NSPopoverPop`'s own
+pop-out, which round 4's build happened not to show. Apple's popover fades in with a
+subtle scale and its content never appears offset, so the pop is now a fade in place: the
+window sits at its placement frame from the first frame and `alphaValue` eases 0 → 1 over
+the same duration; `retarget` moves the window straight to a new placement; `finish` runs
+once and leaves the alpha at 1. `NSWindow.alphaValue` is stored and not yet applied by any
+backend, so on the PC the popover appears in place at once, with no fade, until a window
+opacity seam exists (a later round; `PopoverTests` cover the fade on the host).
+
+### Sibyl's side
+
+`ChannelMeter.displayDiffers` (Sibyl cb2a6fc on `claude/windows-round-fixes`): a reading
+is assigned only when the bar would draw differently (a step of 1/512 of the dB scale, or
+leaving or reaching the floor), so the noise floor's jitter at ~50 readings a second no
+longer re-runs the meter bodies; the dB scale moved from `LevelMeter` to `ChannelMeter`.
+
+### Left for a later round
+
+The round-5 list, plus: a window opacity seam for the popover's fade; attributing frame
+animations to the change that caused them (the level bar under the transcript's spring);
+the popover's parent activating 404 ms and its toolbar 754 ms after an open from an
+inactive window; the UMDH diff if the heap still grows with the masks clipped.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -469,6 +566,12 @@ builds, in the round checklist's numbering:
   `SwiftUIListLiveEdgeTests` (+2: two rows landing in one pass, a pair landing while
   another slides), `ChildWindowActiveLookTests` (+3), `Win32WindowPolicyTests` (+4); the
   full host suite passes; the Cairo gradient path in the Linux container.
+- Host, round 6: `LayerSceneSurfaceTests.testAnimatedShapeMaskStaysAClipPath` (the clip
+  path follows a `withAnimation` level on four frames), `SwiftUIListLiveEdgeTests` (+5: two
+  changes in one frame and frames apart, a late line above the one just landed and above a
+  riding line, an unanimated line mid-slide; 127 frame failures before the fix),
+  `PopoverTests` (the fade in place, closing mid-fade); the full host suite passes
+  (1,325 tests).
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

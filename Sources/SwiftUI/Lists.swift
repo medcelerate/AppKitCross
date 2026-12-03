@@ -658,6 +658,13 @@ final class _ListRowsPrimitive: _Primitive {
         var deferredRows = false
         // The frame animation the row above is running, while it moves with the pack.
         var lead: _RunningAnimation?
+        // A new row rode `lead` in this pass: every row below it rides too. A row whose
+        // frame this pass left alone keeps the animation it had, and that one no longer
+        // puts it a pitch below the row above: a late line inserted above the line that
+        // landed a moment earlier (Sibyl's two channels, ADR-0058 round 5) rode in on the
+        // trim's slide to the very frame that earlier line still showed, and the two were
+        // drawn on top of each other, then a third of a pitch apart until both settled.
+        var rodeLead = false
         for (i, r) in nodes.enumerated() {
             // A row inserted in this layout and not placed yet: not a deferred row coming
             // into the band, which has a slot frame and fills in where it is, nor a row
@@ -686,7 +693,7 @@ final class _ListRowsPrimitive: _Primitive {
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
                 let s = r.sizeThatFits(ProposedViewSize(width: rect.width, height: nil))
                 r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: s.height).integralIfNeeded)
-                if isNew, let lead { Self.ride(r, along: lead) }
+                if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
                 frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: s.height))
                 rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
                 rowFrames[slotKey(of: r)] = frames[frames.count - 1]
@@ -703,7 +710,7 @@ final class _ListRowsPrimitive: _Primitive {
             let w = min(s.width, available)
             let x = node.environment.layoutDirection == .rightToLeft ? rect.maxX - m.trailing - w : rect.minX + m.leading
             r.place(in: CGRect(x: x, y: y + m.top, width: w, height: s.height).integralIfNeeded)
-            if isNew, let lead { Self.ride(r, along: lead) }
+            if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
             frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: rowHeight))
             rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
             rowFrames[slotKey(of: r)] = frames[frames.count - 1]
@@ -748,6 +755,13 @@ final class _ListRowsPrimitive: _Primitive {
                abs(a.from[1] - a.to[1]) > 0.5 { return a }
         }
         return nil
+    }
+    /// Whether a row's views already move with `lead`: offset from their frames as the
+    /// lead's views are, on the same clock.
+    private static func rides(_ row: _ViewNode, along lead: _RunningAnimation) -> Bool {
+        guard let a = frameAnimation(in: row) else { return false }
+        return a.start == lead.start && abs((a.from[1] - a.to[1]) - (lead.from[1] - lead.to[1])) <= 0.5
+            && abs((a.from[0] - a.to[0]) - (lead.from[0] - lead.to[0])) <= 0.5
     }
     /// A row placed for the first time while the row above it slides (a transcript trims
     /// its front and appends under `.animation`): its views start where the row above's

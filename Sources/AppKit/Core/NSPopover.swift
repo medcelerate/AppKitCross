@@ -736,14 +736,16 @@ final class _NSPopoverFrameView: NSView {
 
 // MARK: - Pop animation
 
-/// The pop-out: the window starts a few points into the anchor and slides to its place,
-/// one step per frame of a `CADisplayLink` on Core Animation's clock (`CARuntime.now`,
-/// so tests drive it with a fake clock and `CARuntime.tick()`).
+/// The pop-out: a fade in place, as Apple's popover appears. The window sits at its
+/// final frame from the first frame (the content never shows offset) and its
+/// `alphaValue` eases from 0 to 1, one step per frame of a `CADisplayLink` on Core
+/// Animation's clock (`CARuntime.now`, so tests drive it with a fake clock and
+/// `CARuntime.tick()`). `finish()` (the end of the fade, or the popover closing or
+/// detaching mid-fade) stops the link, leaves the alpha at exactly 1 and calls the
+/// completion once.
 @MainActor final class _NSPopoverPop {
-    private static let distance: CGFloat = 8
     private let window: NSWindow
     private var target: NSRect
-    private var startFrame: NSRect
     private let duration: TimeInterval
     private let completion: () -> Void
     private var startTime: CFTimeInterval = 0
@@ -753,47 +755,42 @@ final class _NSPopoverFrameView: NSView {
     init(window: NSWindow, placement: _NSPopoverPlacement, duration: TimeInterval, completion: @escaping () -> Void) {
         self.window = window
         self.target = placement.frame
-        self.startFrame = _NSPopoverPop.startFrame(for: placement)
         self.duration = duration
         self.completion = completion
-    }
-
-    private static func startFrame(for p: _NSPopoverPlacement) -> NSRect {
-        switch p.side {
-        case .minY: return p.frame.offsetBy(dx: 0, dy: distance)
-        case .maxY: return p.frame.offsetBy(dx: 0, dy: -distance)
-        case .minX: return p.frame.offsetBy(dx: distance, dy: 0)
-        default: return p.frame.offsetBy(dx: -distance, dy: 0)
-        }
     }
 
     func start() {
         guard duration > 0 else { finish(); return }
         startTime = CARuntime.now()
+        place()
         apply(0)
         let l = CADisplayLink { [weak self] _ in self?.step() }
         link = l
         l.add(to: .main, forMode: .default)
     }
 
-    /// The parent moved mid-animation: the destination moves with it.
+    /// The parent moved mid-animation: the destination moves with it, and the window
+    /// goes straight there (the fade carries on).
     func retarget(_ p: _NSPopoverPlacement) {
         target = p.frame
-        startFrame = _NSPopoverPop.startFrame(for: p)
+        place()
     }
 
     private func step() {
+        guard !finished else { return }
         let t = min(1, max(0, (CARuntime.now() - startTime) / duration))
         let eased = 1 - (1 - t) * (1 - t)
         apply(eased)
         if t >= 1 { finish() }
     }
 
+    private func place() {
+        if window.frame != target { window.setFrame(target, display: true) }
+    }
+
     private func apply(_ progress: Double) {
-        let k = CGFloat(progress)
-        let f = NSRect(x: startFrame.minX + (target.minX - startFrame.minX) * k, y: startFrame.minY + (target.minY - startFrame.minY) * k, width: target.width, height: target.height)
-        let rounded = NSRect(x: f.minX.rounded(), y: f.minY.rounded(), width: f.width, height: f.height)
-        if window.frame != rounded { window.setFrame(rounded, display: true) }
+        let a = CGFloat(min(1, max(0, progress)))
+        if window.alphaValue != a { window.alphaValue = a }
     }
 
     func finish() {
@@ -801,7 +798,8 @@ final class _NSPopoverFrameView: NSView {
         finished = true
         link?.invalidate()
         link = nil
-        apply(1)
+        place()
+        window.alphaValue = 1
         completion()
     }
 }

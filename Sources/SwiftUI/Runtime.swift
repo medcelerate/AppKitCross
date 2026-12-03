@@ -587,7 +587,21 @@ public final class _ViewNode {
         if hasLaidOut, primitive?.nsView != nil, rect != frame, let anim = effectiveAnimation {
             let from = presentedFrame
             animate(.frame, from: [from.minX, from.minY, from.width, from.height], to: [rect.minX, rect.minY, rect.width, rect.height], with: anim)
-        } else if runningAnimations.contains(where: { $0.property == .frame }) == false {
+        } else if let k = runningAnimations.firstIndex(where: { $0.property == .frame }) {
+            // Moved without an animation while one runs: the running one is retargeted by
+            // the same delta (additive, as SwiftUI's are), so it still ends on the frame it
+            // was given. Left alone it slid on to the stale frame and stayed there: a list
+            // row moved by an unanimated append mid-slide ended a row off (ADR-0058 round 5).
+            let a = runningAnimations[k]
+            if hasLaidOut, rect != frame, a.from.count == 4, a.to.count == 4 {
+                let d = [rect.minX - frame.minX, rect.minY - frame.minY, rect.width - frame.width, rect.height - frame.height]
+                runningAnimations[k] = _RunningAnimation(property: .frame, from: a.from.indices.map { a.from[$0] + d[$0] },
+                                                         to: a.to.indices.map { a.to[$0] + d[$0] }, animation: a.animation, start: a.start)
+                if let shown = presentation.frame {
+                    presentation.frame = CGRect(x: shown.minX + d[0], y: shown.minY + d[1], width: shown.width + d[2], height: shown.height + d[3])
+                }
+            }
+        } else {
             presentation.frame = nil
         }
         frame = rect

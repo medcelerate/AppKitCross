@@ -229,4 +229,58 @@ final class LayerSceneSurfaceTests: XCTestCase, @unchecked Sendable {
             w.close()
         }
     }
+
+    func testAnimatedShapeMaskStaysAClipPath() {
+        MainActor.assumeIsolated {
+            // A `withAnimation` in the same pass (Sibyl's transcript spring) reaches the
+            // capsule's frame through the root transaction. The mask stays a clip path at
+            // every frame of that animation, following the presented frame; rasterising it
+            // on each tick through a software offscreen was a quarter of the PC's UI thread.
+            final class Level: ObservableObject { @Published var value: CGFloat = 0.2 }
+            struct Meter: View {
+                @ObservedObject var level: Level
+                var body: some View {
+                    Color.red.mask(alignment: .leading) { Capsule().frame(width: 100 * level.value) }
+                }
+            }
+            var clock: CFTimeInterval = 100
+            let saved = CARuntime.now
+            CARuntime.now = { clock }
+            defer { CARuntime.now = saved }
+            let level = Level()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
+            let h = NSHostingView(rootView: Meter(level: level))
+            h.frame = NSRect(x: 0, y: 0, width: 100, height: 40)
+            w.contentView!.addSubview(h)
+            w.makeKeyAndOrderFront(nil)
+            h.layoutSubtreeIfNeeded()
+            @MainActor func maskLayer() -> CALayer? {
+                @MainActor func find(_ v: NSView) -> CALayer? {
+                    if let l = v.layer, let m = l.mask { return m }
+                    for s in v.subviews { if let l = find(s) { return l } }
+                    return nil
+                }
+                return find(h)
+            }
+            XCTAssertEqual((maskLayer() as? CAShapeLayer)?.path?.boundingBoxOfPath.width ?? 0, 20, accuracy: 0.5)
+
+            withAnimation(.linear(duration: 1)) { level.value = 1 }
+            h.layoutSubtreeIfNeeded()
+            var widths: [CGFloat] = []
+            for _ in 0..<4 {
+                clock += 0.25
+                CARuntime.tick()
+                h.layoutSubtreeIfNeeded()
+                w.displayIfNeeded()
+                guard let shape = maskLayer() as? CAShapeLayer else {
+                    return XCTFail("the mask left the clip path mid-animation: \(String(describing: maskLayer()))")
+                }
+                widths.append(shape.path?.boundingBoxOfPath.width ?? 0)
+            }
+            XCTAssertEqual(widths.last ?? 0, 100, accuracy: 0.5, "the clip ends at the new level: \(widths)")
+            XCTAssertTrue(zip(widths, widths.dropFirst()).allSatisfy { $0 < $1 }, "the clip grows with the animation: \(widths)")
+            XCTAssertLessThan(widths.first ?? 100, 99, "the first frame is mid-way, not the end: \(widths)")
+            w.close()
+        }
+    }
 }
