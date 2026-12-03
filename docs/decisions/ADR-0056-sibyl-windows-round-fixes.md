@@ -300,6 +300,31 @@ End to the document's edge until it stops moving, four rounds at most. Tests:
   row's slot where it is.
 - The near-100 % non-UI thread is the Whisper pump (ggml worker), Sibyl's own.
 
+### The popover's parent greyed (PC round 3 on df42a0a)
+
+The popover itself passed on df42a0a (no band, no outline, the shadow hugging the body
+and arrow, round 2's item 1 included). Two things beside it: the main window's title row
+changed by 13 across its width while the popover was up, and a popover reopened after Esc
+showed its complete first frame and then settled about 8 px upward over 350 ms with the
+arrow tip fixed.
+
+The grey: on Windows the popover HWND takes the focus, the parent resigns key, and the
+title band, title, window buttons, toolbar and menu row all drew by `isKeyWindow`
+(the band's 0.96 against 0.91 grey is the 13). On macOS a popover takes the keyboard while
+its parent stays main and keeps its active title bar. Now the chrome draws by
+`NSWindow._appearsActive`: key, or a child window (a popover) or the attached sheet is key
+and visible; a child's `becomeKey`/`resignKey` repaints the parent's chrome
+(`_chromeActivityDidChange`: the band above the content, the buttons, the toolbar, the
+menu row). The application's active state is not the test, since no backend reports app
+activation; a window of another application in front leaves no window of this one key.
+Test: `ChildWindowActiveLookTests`.
+
+The settle on reopen is not understood yet and is left for the round: the display-link
+change keeps a hidden root's animations and resumes them on return, but a 350 ms motion
+after a complete first frame looks like a new animation started by the reopened content
+(a height measured after the first layout, with the body anchored at the arrow), not a
+resumed one. Round 4 asks for the trace of that reopen.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -339,8 +364,8 @@ builds, in the round checklist's numbering:
   small scroll, a shape mask is a clip path that follows the level),
   `SwiftUIListLiveEdgeTests.testARowLandingDuringAnAnimatedPassSlidesInWithTheRows`,
   `SwiftUIListLazyScrollTests` (+2: End on varying rows in one press, a notch is three
-  rows), `Win32WindowPolicyTests.testWheelDeltaScalesByTheUsersLinesPerNotch`; the layer
-  scene, hosting, effects and scroll view suites pass unchanged.
+  rows), `Win32WindowPolicyTests.testWheelDeltaScalesByTheUsersLinesPerNotch`,
+  `ChildWindowActiveLookTests`; the full host suite passes (1,308 tests).
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

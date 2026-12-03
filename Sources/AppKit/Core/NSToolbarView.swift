@@ -613,7 +613,7 @@ final class _NSToolbarView: NSView {
 
     private func _drawTitle() {
         guard let frame = _titleFrame, let (title, subtitle) = _titleStrings else { return }
-        let key = window?.isKeyWindow ?? true
+        let key = window?._appearsActive ?? true
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
         let titleAttrs: [NSAttributedString.Key: Any] = [.font: _NSToolbarView._titleFont, .paragraphStyle: para,
@@ -637,7 +637,7 @@ final class _NSToolbarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.isDark
-        let key = window?.isKeyWindow ?? true
+        let key = window?._appearsActive ?? true
         let chrome = window?._chrome ?? PlatformWindowChrome()
         if metrics.placement == .belowTitleBar || !chrome.transparentTitleBar || metrics.topInset > 0, !_MaterialBackground.draw(.toolbarBand, in: bounds, of: self) {
             // The band: AppKit's title bar colour, so the toolbar reads as part of the frame

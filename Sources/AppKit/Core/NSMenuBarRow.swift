@@ -110,7 +110,7 @@ final class _NSMenuBarRowView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.isDark
-        let key = window?.isKeyWindow ?? true
+        let key = window?._appearsActive ?? true
         NSColor.windowBackgroundColor.setFill()
         NSBezierPath.fill(bounds)
         // The hairline under the bar, as under Windows' own.

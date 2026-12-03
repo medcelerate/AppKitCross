@@ -247,7 +247,7 @@ final class _NSWindowButtonsView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let title = titleText, !title.isEmpty else { return }
-        let key = window?.isKeyWindow ?? true
+        let key = window?._appearsActive ?? true
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.titleBarFont(ofSize: 13), .foregroundColor: key ? NSColor.labelColor : NSColor.secondaryLabelColor]
         let size = title.size(withAttributes: attrs)
         let left = max(leadingInset, 8), right = max(trailingInset, 8)
