@@ -1,4 +1,4 @@
-// A List followed at its live edge (Sibyl's transcript, PC round 3 of ADR-0056): the rows
+// A List followed at its live edge (Sibyl's transcript, PC round 3 of ADR-0058): the rows
 // that scroll far above the visible ones give their bodies up again, so a transcript of a
 // thousand lines costs what a screenful does, the rows above the live edge never move
 // when a line lands, and scrolling back realizes the rows again at their measured heights.
@@ -239,7 +239,7 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
             window.close()
         }
     }
-    // MARK: Two lines landing in one change (PC round 4 of ADR-0056)
+    // MARK: Two lines landing in one change (PC round 4 of ADR-0058)
 
     /// Hosts a 12-row trimmed timeline and runs `script` with a clock the caller steps.
     @MainActor private func withTrimmedList(_ script: (_TrimmedModel, NSHostingView<_TrimmedList>, HostWindow, _ advance: (CFTimeInterval) -> Void) -> Void) {

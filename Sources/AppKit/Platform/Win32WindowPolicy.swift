@@ -65,7 +65,7 @@ public enum Win32WindowPolicy {
     /// every rounded top-level window the system shadow and border as well, whatever its
     /// non-client rendering policy says: a popover with no platform shadow still showed a
     /// rectangular shadow band and a rounded outline under its arrow (the PC round of
-    /// ADR-0056). A window that wants no shadow draws its own shape and keeps square corners.
+    /// ADR-0058). A window that wants no shadow draws its own shape and keeps square corners.
     public static func roundsCorners(chrome: PlatformWindowChrome) -> Bool {
         chrome.roundedCorners && chrome.hasShadow
     }
@@ -284,7 +284,7 @@ public enum Win32WindowPolicy {
     /// window, so the panel's `changeColor:` / `changeFont:` no longer reached the text view.
     public static let showCommand: Int32 = SW_SHOWNA
 
-    // MARK: An owner's frame under its owned window (ADR-0056 round 5)
+    // MARK: An owner's frame under its owned window (ADR-0058 round 5)
 
     // A popover or a sheet is an owned popup (`PlatformWindow.attachSheet(to:)` sets
     // `GWLP_HWNDPARENT`). When it takes the activation, Windows deactivates the owner and

@@ -71,7 +71,7 @@ func _gradientColor(_ stops: [_GradientStop], at t: CGFloat) -> CGColor {
 /// Fills `path` with a linear gradient between `start` and `end` (unit points of `rect`)
 /// through `CGContext.drawLinearGradient`: one gradient brush a paint on every backend
 /// (Apple's CoreGraphics, Direct2D, Cairo). It drew up to 256 band fills before, which
-/// was most of a level meter's paint on Windows (ADR-0056 round 5).
+/// was most of a level meter's paint on Windows (ADR-0058 round 5).
 func _drawLinearGradient(_ ctx: CGContext, path: CGPath, in rect: CGRect, stops: [_GradientStop], start: UnitPoint, end: UnitPoint) {
     guard !stops.isEmpty, rect.width > 0, rect.height > 0 else { return }
     ctx.saveGState()

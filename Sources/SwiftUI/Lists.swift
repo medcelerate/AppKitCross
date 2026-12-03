@@ -388,7 +388,7 @@ final class _ListRowsPrimitive: _Primitive {
     /// have rows ready and a list of a few dozen rows is realized whole, as before.
     /// Read once per pass by `refreshBand`: `visibleRect` converts through the view
     /// hierarchy, and asking it for every row (twice per pass for 3,000 rows) was a quarter
-    /// of a second per wheel notch in a debug build (the PC round of ADR-0056).
+    /// of a second per wheel notch in a debug build (the PC round of ADR-0058).
     private var band: ClosedRange<CGFloat> = 0...2000
     /// The visible rows themselves, for the scroll hysteresis.
     private var visibleBand: ClosedRange<CGFloat> = 0...800
@@ -753,7 +753,7 @@ final class _ListRowsPrimitive: _Primitive {
     /// its front and appends under `.animation`): its views start where the row above's
     /// old frame would have put them and slide in with the pack, in phase with it. Placed
     /// at its final frame at once, it was drawn on top of the row above, still presented
-    /// at its old frame, and then half over it until the spring settled (ADR-0056 round 4).
+    /// at its old frame, and then half over it until the spring settled (ADR-0058 round 4).
     private static func ride(_ row: _ViewNode, along lead: _RunningAnimation) {
         let dx = lead.from[0] - lead.to[0], dy = lead.from[1] - lead.to[1]
         var nodes: [_ViewNode] = []

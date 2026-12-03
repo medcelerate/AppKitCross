@@ -1709,7 +1709,7 @@ final class Win32Window: PlatformWindow {
         case WM_NCPAINT, WM_NCACTIVATE:
             // DefWindowProc paints the frame; the dark bar's underline goes over it. Losing
             // the activation to a window it owns (its popover, its sheet), the window keeps
-            // its active frame, as the parent of a key popover does on macOS (ADR-0056 round 5).
+            // its active frame, as the parent of a key popover does on macOS (ADR-0058 round 5).
             guard let hwnd else { return nil }
             let keepsActive = Int32(msg) == WM_NCACTIVATE && wParam == 0
                 && Win32WindowPolicy.nonClientActive(false, window: Int(bitPattern: hwnd), otherWindow: Int(lParam), ownerOf: Win32Window.ownerHandle)

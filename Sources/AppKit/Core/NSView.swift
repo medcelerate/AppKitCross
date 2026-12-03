@@ -607,7 +607,7 @@ import CoreText
     /// grandparent (class, frame, frame in the window, hidden) and the ancestors up to the
     /// window, each text with its measured width, the width it is laid out at, its line
     /// count and the width of the ink it draws (rendered offscreen). For frames a UI
-    /// Automation tree does not show (the PC round of ADR-0056: a label clipped and chips
+    /// Automation tree does not show (the PC round of ADR-0058: a label clipped and chips
     /// wrapping at widths the host lays out cleanly), and for telling a measurement that is
     /// short of the ink from a layout that is short of the measurement.
     nonisolated(unsafe) public static let _traceViews = ProcessInfo.processInfo.environment["APPKITWIN_TRACE_VIEWS"] != nil

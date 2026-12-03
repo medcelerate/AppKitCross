@@ -1,5 +1,5 @@
 // A key child window (a popover) or sheet leaves its parent's chrome drawing active, as
-// on macOS, where the parent stays main (ADR-0056 round 4: the Sibyl main window's title
+// on macOS, where the parent stays main (ADR-0058 round 4: the Sibyl main window's title
 // row greyed while a popover was up on Windows).
 //
 // Round 5: the menu row, the hosting environment (`controlActiveState`) and a SwiftUI

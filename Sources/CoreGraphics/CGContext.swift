@@ -337,7 +337,7 @@ public final class CGContext {
 
     /// - SeeAlso: https://developer.apple.com/documentation/coregraphics/cgcontext/drawlineargradient(_:start:end:options:)
     /// One Direct2D linear-gradient brush over the clip (a SwiftUI gradient used to cost up
-    /// to 256 band fills a paint: the Sibyl level meters, ADR-0056 round 5). Without the
+    /// to 256 band fills a paint: the Sibyl level meters, ADR-0058 round 5). Without the
     /// extend options the fill stops at the start and end lines, as CoreGraphics' does.
     public func drawLinearGradient(_ gradient: CGGradient, start: CGPoint, end: CGPoint, options: CGGradientDrawingOptions) {
         let dx = end.x - start.x, dy = end.y - start.y
@@ -364,7 +364,7 @@ public final class CGContext {
         _recorder?.recordClip(currentPath, rule: rule)
         guard let geometry = makeGeometry(currentPath, rule: rule) else {
             // An empty path clips everything, as CoreGraphics does (a shape mask at level
-            // zero): an empty rect clip, not no clip (ADR-0056 round 5: the meters drew
+            // zero): an empty rect clip, not no clip (ADR-0058 round 5: the meters drew
             // their whole gradient with no signal).
             clip(to: .zero)
             return

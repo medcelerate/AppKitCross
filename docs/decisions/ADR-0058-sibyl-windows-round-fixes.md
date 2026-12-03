@@ -1,4 +1,4 @@
-# ADR-0056: Sibyl's first Windows round — scoped transactions, lazy List rows, popover shadow, first frame before show
+# ADR-0058: Sibyl's first Windows round — scoped transactions, lazy List rows, popover shadow, first frame before show
 
 Date: 2026-12-02. Status: accepted; awaiting the Windows PC round.
 

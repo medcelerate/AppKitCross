@@ -172,7 +172,7 @@ public final class _ViewNode {
     /// leave the hierarchy, `onDisappear` fires, measurements drop), its `@State` cells stay,
     /// and the next pass that finds it near the visible rows runs its body again. The list
     /// does this to rows far from the band, so a transcript growing at its live edge keeps
-    /// a bounded number of realized rows however long it gets (ADR-0056 round 3: 1,000
+    /// a bounded number of realized rows however long it gets (ADR-0058 round 3: 1,000
     /// realized rows cost 200 KB each and every animation frame walked them all).
     func derealize() {
         guard deferred == nil, !isExiting else { return }

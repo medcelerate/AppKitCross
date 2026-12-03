@@ -520,7 +520,7 @@ import CoreText
     /// Everything that draws by the window's activity reads this rather than
     /// `isKeyWindow`: the chrome, the menu row, the hosting environment's
     /// `controlActiveState`, emphasized table and SwiftUI list selections, effect views that
-    /// follow the window's state and the macOS control look's accents (ADR-0056 round 5).
+    /// follow the window's state and the macOS control look's accents (ADR-0058 round 5).
     public var _appearsActive: Bool {
         if _isKey { return true }
         if _childWindows.contains(where: { $0._isKey && $0.isVisible }) { return true }

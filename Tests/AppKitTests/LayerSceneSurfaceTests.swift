@@ -1,4 +1,4 @@
-// What a native host is asked to rasterise (ADR-0056, round 4): a container view that draws
+// What a native host is asked to rasterise (ADR-0058, round 4): a container view that draws
 // nothing gets no surface, a document far taller than its clip view is rastered only around
 // the visible part, and a simple-shape `.mask` is a clip path rather than an alpha image.
 
@@ -212,7 +212,7 @@ final class LayerSceneSurfaceTests: XCTestCase, @unchecked Sendable {
 
             // The same level again (the body re-runs on a reading that rounds to the same
             // level): the clip layer is kept, not rebuilt or rasterised. (The host still
-            // draws the hierarchy once for that pass; see ADR-0056 round 5.)
+            // draws the hierarchy once for that pass; see ADR-0058 round 5.)
             let before = masked()?.mask
             level.value = 0.8
             h.layoutSubtreeIfNeeded()

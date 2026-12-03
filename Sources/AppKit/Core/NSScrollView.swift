@@ -745,7 +745,7 @@ import CoreText
 /// Page Up/Down, Home/End and the document-movement commands reach the scroll view through
 /// the responder chain from a focused view inside it (a list without a selection, a form
 /// control), as AppKit's scroll view answers `pageDown:`, `scrollPageDown:` and
-/// `scrollToEndOfDocument:` (the PC round of ADR-0056: End and Page Down did nothing in a
+/// `scrollToEndOfDocument:` (the PC round of ADR-0058: End and Page Down did nothing in a
 /// 2,800-row log). A text view handles these itself and never forwards them.
 extension NSScrollView: NSSelectorHandling {
     private static let pageDownSelectors = [Selector(("pageDown:")), Selector(("scrollPageDown:"))]
@@ -785,7 +785,7 @@ extension NSScrollView: NSSelectorHandling {
         // A lazy document (a SwiftUI List realizing the rows near the visible ones, NSTableView
         // with estimated row heights) lays out the rows the scroll exposed, their real heights
         // replace the estimates and the document grows or shrinks: End then stopped rows short
-        // of the end (the PC round of ADR-0056, round 4: 20 rows, a second press reached it).
+        // of the end (the PC round of ADR-0058, round 4: 20 rows, a second press reached it).
         // The layout runs now and the scroll re-pins to the edge while the document changes,
         // a few rounds at most (each realizes the rows the previous one exposed).
         for _ in 0..<4 {
