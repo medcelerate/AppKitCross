@@ -419,6 +419,30 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
         try requireHostBackend()
         MainActor.assumeIsolated { landTwo(secondAboveFirst: true, gap: 3) }
     }
+    /// A line landing under an animation fades in (SwiftUI's default insertion): its first
+    /// frame otherwise shares the y of a row still sliding and the two read as one line
+    /// drawn over another (the PC's round 6). A plain landing shows at once.
+    func testALineLandingUnderAnAnimationFadesIn() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated {
+            withTrimmedList(implicit: false) { model, h, host, advance in
+                let root = h.hostingRoot as! _ViewRoot
+                model.landOne(animated: true)
+                settle(host)
+                let line = model.lines.last!
+                guard let node = root.firstNode(where: { $0.box.id == AnyHashable(line) }) else { return XCTFail("no node for \(line)") }
+                XCTAssertLessThan(node.presentation.transition, 0.5, "the new line starts faded")
+                advance(1.0 / 20)
+                XCTAssertGreaterThan(node.presentation.transition, 0)
+                advance(1.5)
+                XCTAssertEqual(node.presentation.transition, 1, accuracy: 0.001, "and is fully shown when the animation ends")
+                model.landOne(animated: false)
+                settle(host)
+                guard let plain = root.firstNode(where: { $0.box.id == AnyHashable(model.lines.last!) }) else { return XCTFail("no node") }
+                XCTAssertEqual(plain.presentation.transition, 1, accuracy: 0.001, "a plain landing shows at once")
+            }
+        }
+    }
     func testAnUnanimatedLineLandingWhileTheRowsSlideEndsInItsSlot() throws {
         try requireHostBackend()
         MainActor.assumeIsolated {

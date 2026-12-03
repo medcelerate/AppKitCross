@@ -9,6 +9,7 @@ import QuartzCore
 @MainActor
 enum _CoreAnimationHost {
     private static var installed = false
+    private static var lastLiveTrace: Double = 0
 
     static func installIfNeeded() {
         guard !installed else { return }
@@ -20,8 +21,18 @@ enum _CoreAnimationHost {
                 let t0 = NSView._traceFrames ? NSView._traceClock() : 0
                 CARuntime.tick()
                 for w in NSApplication.shared.windows { w._commitLayerSceneIfNeeded() }
+                // The frame is shown now, not when the platform gets round to it: on Win32
+                // a WM_PAINT is synthesised only once the queue holds no posted message,
+                // and a tick's own fallout (the layout it posts, the accessibility flush)
+                // kept one there for the length of a spring, so a window showed the first
+                // and the last frame of every animation (ADR-0058 round 6).
+                for w in NSApplication.shared.windows where w.isVisible { w.displayIfNeeded() }
                 if NSView._traceFrames {
                     NSView._trace(String(format: "frames tick %.1f ms after the request, %.1f ms", t0 - requested, NSView._traceClock() - t0))
+                    if t0 - lastLiveTrace >= 1000 {
+                        lastLiveTrace = t0
+                        NSView._trace("live objects: \(NSView._liveTraceExtra?() ?? "")\(NSView._liveCount) views, \(CALayer._liveCount) layers")
+                    }
                 }
             }
         }

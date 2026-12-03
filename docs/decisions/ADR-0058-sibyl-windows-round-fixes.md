@@ -519,6 +519,84 @@ animations to the change that caused them (the level bar under the transcript's 
 the popover's parent activating 404 ms and its toolbar 754 ms after an open from an
 inactive window; the UMDH diff if the heap still grows with the masks clipped.
 
+## Round 7: the frames nobody painted, the spring that reached the meter, what grows
+
+PC round 6 (release build, e36d1f1, Sibyl cb2a6fc) passed the popover and saw the mask
+rasteriser gone from the UI thread, and left: the heap still growing ~3.75 MB a line; a
+meter paint still ~5.4 ms with 4.9 ms outside every shim counter; the meter freezing for
+280–400 ms and jumping on every landing; the two rows still overlapping, the displaced one
+stuck 16 px off its slot for ~280 ms before snapping; a 1 px list shift 280 ms after each
+append; and, new, the Matrix view's bottom slots drawn with two lines each after a view
+switch. The trace behind all of the motion complaints was the same: `animate … frame` on
+the rows, the trailing spacer, the rows container and the meter's shape on every append,
+and only the first and the last frame of each animation on screen.
+
+### The frames nobody painted
+
+Windows synthesises `WM_PAINT` (and `WM_TIMER`) only when the queue holds no posted
+message. The frame tick itself is safe from that (a deadline the pump checks, round 1 of
+ADR-0021), and every frame did tick: the animations reached their ends on time. But each
+tick's fallout posts: the backing views' frame setters mark the window for layout, which
+`Win32Window.requestLayout` posts as a message; the layout runs, invalidates and posts
+again; the accessibility changes behind each flush post as well. For the length of a
+spring the queue never emptied, no `WM_PAINT` was synthesised, and the window showed the
+frame the spring began on and the one it ended on: the meter's freeze and jump, the
+displaced row stuck mid-move, the 1 px shift when the scroll animation ended.
+
+Two changes. The frame tick (`_CoreAnimationHost`) now presents every visible window
+itself once the layer scenes are committed, through `NSWindow.displayIfNeeded`, which on
+Win32 runs the posted layout and `UpdateWindow`: a frame is shown when it is made, not
+when the queue happens to drain. And the pump paints any dirty window at least every
+32 ms while it dispatches posted messages, so a stream of them from anything else cannot
+hold a frame back either. Neither can be verified on the host (its backend paints
+through the run loop); round 7 checks that the meter and the rows move every frame.
+
+### The spring that reached the meter
+
+With the frames painted, a second fault would have become visible: the trace showed
+`animate _ShapeView frame` on the meter's capsule at every landing. `effectiveAnimation`,
+which decides a frame change's animation, took the root's `transactionAnimation` first,
+so a `withAnimation` anywhere in a pass animated every frame change in it; the level bar
+would have followed the transcript's overshoot, which the meter's author rules out
+("a level the signal never reached"). Round 1 scoped `ownChangeAnimation` (a node's own
+offset and opacity) to the invalidation that explained the change; frames now follow the
+same rule, with one refinement: the nearest *animated* invalidation on the node's path
+wins (a row whose text re-ran plainly while the rows above it were trimmed under the
+spring finds the trim's animated invalidation above it and slides with the pack); a path
+with only plain invalidations takes no animation (the meter's capsule, re-run by a
+reading); a path with none, moved by a sibling's animated change, takes the root's
+transaction as before. `SwiftUIAnimationTests.testAPlainReadingBesideAnAnimatedAppendKeepsItsFrame`.
+
+### The row at the same y
+
+The remaining overlap frame is real and SwiftUI has it too: a late line inserted above the
+line that landed a moment earlier is placed at its final frame while the row below has not
+moved yet, so for one frame both are at one y. SwiftUI hides it because a view inserted
+under an animation fades in (`.opacity` is the default transition); the port had no
+default transition and drew the new row fully. `_ListRowsPrimitive` now gives a row
+inserted under an animation the `.opacity` transition when it has none, so the pack's
+slide reads as motion under a line fading in; a plain landing shows at once
+(`testALineLandingUnderAnAnimationFadesIn`). The Matrix view's persistent doubled rows
+after a view switch are not explained by this; the PC re-checks them with the frames
+painted and, if they persist, sends the `APPKITWIN_TRACE=1` lines from the switch.
+
+### What grows
+
+The heap grew ~3.75 MB a line with the masks clipped, so the mask churn was not it. The
+PC's `!address` counts ~60 new heap regions a line, about 64 KB each: something takes
+~60 allocations of ~64 KB per landed line and keeps them. UMDH could not run (`+ust`
+filled its trace database within 46 lines and dropped audio). Two things for round 7:
+the frame trace prints live `_ViewNode`, `NSView` and `CALayer` counts once a second
+(if those are flat, the growth is native: Direct2D or DirectWrite objects, the UI
+Automation shim's tables, or the capture pipeline, which Sibyl owns); and a WPR heap
+trace (`-heaptracingconfig` on the process, two minutes at ~500 lines) is the
+authoritative answer and needs Evan at the PC.
+
+### Left for a later round
+
+Round 6's list; a window opacity seam for the popover's fade; the parent's activation lag
+from an inactive window; the Matrix doubled rows if they survive painted frames.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -572,6 +650,11 @@ builds, in the round checklist's numbering:
   riding line, an unanimated line mid-slide; 127 frame failures before the fix),
   `PopoverTests` (the fade in place, closing mid-fade); the full host suite passes
   (1,325 tests).
+- Host, round 7: `SwiftUIAnimationTests.testAPlainReadingBesideAnAnimatedAppendKeepsItsFrame`
+  (a reading's frame change in the pass of an animated append runs no animation; the
+  rows still slide), `SwiftUIListLiveEdgeTests.testALineLandingUnderAnAnimationFadesIn`;
+  the live-edge, animation, popover and surface suites pass; the full host suite passes
+  (1,327 tests, 0 failures). The frame presentation on Win32 compiles and shows only on the PC.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

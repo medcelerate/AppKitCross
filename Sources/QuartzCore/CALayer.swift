@@ -277,13 +277,19 @@ open class CALayer: NSObject, CAMediaTiming {
     /// Properties that only affect compositing: a change leaves the rasterised content valid.
     static let compositingOnlyKeys: Set<String> = ["position", "transform", "opacity", "hidden", "anchorPoint", "anchorPointZ", "zPosition", "sublayerTransform"]
 
+    /// Live layers (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _liveCount = 0
+    deinit { CALayer._liveCount -= 1 }
+
     public required override init() {
         super.init()
+        CALayer._liveCount += 1
     }
 
     /// Copies `layer`'s model values (used for presentation layers).
     public required init(layer: Any) {
         super.init()
+        CALayer._liveCount += 1
         guard let l = layer as? CALayer else { return }
         _bounds = l._bounds; _position = l._position; _zPosition = l._zPosition
         _anchorPoint = l._anchorPoint; _anchorPointZ = l._anchorPointZ

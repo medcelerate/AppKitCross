@@ -675,6 +675,14 @@ final class _ListRowsPrimitive: _Primitive {
             // before and landed at its final frame while the rows above it slid.
             let isNew = elementNode(of: r).insertedThisPass && !r.hasLaidOut
             defer { if !isNew { lead = Self.frameAnimation(in: r) } }
+            // A row inserted under an animation fades in, as SwiftUI's default transition
+            // has it: inserted above a row still sliding, its first frame shares that row's
+            // y (the row below has not moved yet), which fully drawn read as two lines on top
+            // of each other (ADR-0058 round 6); faded in, the pack's slide reads as motion.
+            if isNew, r.effectiveAnimation != nil {
+                let element = elementNode(of: r)
+                if element.transition == nil { element.transition = .opacity }
+            }
             if !realizeIfNeeded(r, top: y - rect.minY) {
                 // Not near the visible rows: its slot (estimated, or measured before it was
                 // de-realized), with its separator; the row itself has nothing to place

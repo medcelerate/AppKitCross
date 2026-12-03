@@ -362,7 +362,61 @@ private struct _MeterBesideLog: View {
     }
 }
 
+/// A level bar whose width is the reading, beside the same log: the frame change the
+/// reading makes must not take the log's transaction.
+private struct _LevelBesideLog: View {
+    let model: _MeterAndLog
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.green.frame(width: model.peak * 100, height: 6).id("bar")
+            _Log(model: model)
+        }
+    }
+}
+
 extension SwiftUIAnimationTests {
+    /// A plain reading landing in the pass of an animated append: the bar's frame changes at
+    /// once and runs no animation (the PC's level bar followed the transcript's spring, and
+    /// its mask was rasterised on every tick of it: ADR-0058 round 6).
+    func testAPlainReadingBesideAnAnimatedAppendKeepsItsFrame() {
+        MainActor.assumeIsolated {
+            var clock: CFTimeInterval = 100
+            let saved = CARuntime.now
+            CARuntime.now = { clock }
+            defer { CARuntime.now = saved }
+            let model = _MeterAndLog()
+            let (w, h) = host(_LevelBesideLog(model: model), width: 300, height: 100)
+            let root = h.hostingRoot as! _ViewRoot
+            @MainActor func bar() -> _ViewNode {
+                var n = root.firstNode { $0.box.id == AnyHashable("bar") }!
+                while n.primitive?.nsView == nil { n = n.children[0] }
+                return n
+            }
+            XCTAssertEqual(bar().frame.width, 20, accuracy: 0.01)
+
+            model.peak = 0.1
+            withAnimation(.spring(response: 2, dampingFraction: 0.3)) { model.lines.append("b") }
+            h.layoutSubtreeIfNeeded()
+            XCTAssertEqual(bar().presentedFrame.width, 10, accuracy: 0.01, "the bar lands at once: the transaction was the log's")
+            XCTAssertTrue(bar().runningAnimations.isEmpty, "no spring on the bar: \(bar().runningAnimations.map(\.property))")
+            let rows = root.firstNode { $0.box.id == AnyHashable("marker") }!
+            XCTAssertFalse(rows.parent.map { Self.hasFrameAnimation(under: $0) } ?? true, "the log's rows slide under the spring")
+
+            // The bar's own `withAnimation` still animates it.
+            withAnimation(.linear(duration: 1)) { model.peak = 0.5 }
+            h.layoutSubtreeIfNeeded()
+            XCTAssertFalse(bar().runningAnimations.isEmpty)
+            clock += 0.5
+            CARuntime.tick()
+            XCTAssertEqual(bar().presentedFrame.width, 30, accuracy: 1)
+            w.close()
+        }
+    }
+    @MainActor private static func hasFrameAnimation(under n: _ViewNode) -> Bool {
+        if n.runningAnimations.contains(where: { $0.property == .frame }) { return false }
+        return n.children.contains { hasFrameAnimation(under: $0) }
+    }
+
     /// The `_DecorationPrimitive` node (offset, opacity) under the `.id(id)` wrapper.
     @MainActor private func decorationNode(for id: String, in h: NSView) -> _ViewNode {
         let root = (h as! NSHostingView<_MeterBesideLog>).hostingRoot as! _ViewRoot

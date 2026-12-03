@@ -744,7 +744,15 @@ import CoreText
     @MainActor public init(frame frameRect: NSRect) {
         _frame = frameRect
         super.init()
+        NSView._liveCount += 1
+        NSView._liveCount += 1
     }
+    /// Live views (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _liveCount = 0
+    /// What another module adds to the once-a-second live objects line (SwiftUI's node
+    /// count), as "N view nodes, ".
+    nonisolated(unsafe) public static var _liveTraceExtra: (() -> String)?
+    deinit { NSView._liveCount -= 1 }
     /// - SeeAlso: https://developer.apple.com/documentation/appkit/nsview/acceptsfirstmouse(for:)
     @MainActor open func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     /// - SeeAlso: https://developer.apple.com/documentation/appkit/nsview/acceptstouchevents

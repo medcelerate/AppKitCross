@@ -187,11 +187,16 @@ public final class _ViewNode {
     var isExiting = false
     var exiting: [_ViewNode] = []
 
+    /// Live nodes (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _live = 0
+
     nonisolated init(box: _AnyViewBox, parent: _ViewNode?, root: _ViewRoot?) {
+        _ViewNode._live += 1
         self.box = box
         self.parent = parent
         self.root = root
     }
+    deinit { _ViewNode._live -= 1 }
 
     public var viewType: Any.Type { box.viewType }
     public var backingView: NSView? { primitive?.nsView }
@@ -229,16 +234,33 @@ public final class _ViewNode {
     /// A node outside any hosting tree (the App's own node, App.swift) is told this way.
     var onNeedsUpdate: (() -> Void)?
 
-    /// The animation in effect for changes found in this pass: the transaction's, else the
-    /// nearest enclosing `.animation(_:value:)` scope whose value changed.
+    /// The animation in effect for a frame change found in this pass: the transaction of
+    /// the invalidation that explains it (this node's own or an ancestor's, the nearest one
+    /// made under `withAnimation` winning), else the root's transaction, else the nearest
+    /// enclosing `.animation(_:value:)` scope whose value changed.
+    ///
+    /// A node whose subtree re-ran from a plain change takes none even while a
+    /// `withAnimation` runs elsewhere in the pass: a meter's capsule resized by a reading
+    /// landed in the same pass as a transcript line appended under a spring, and took the
+    /// spring (ADR-0058 round 6: the level bar followed the transcript's overshoot, and its
+    /// mask was rasterised on every tick of it). A node nothing on its path re-ran, moved by
+    /// a sibling's animated change, still takes the root's transaction: a row whose text
+    /// re-ran plainly while the rows above it were trimmed under the spring finds the
+    /// trim's animated invalidation on its path and slides with the pack.
     var effectiveAnimation: Animation? {
-        if let a = root?.transactionAnimation { return a }
         var n: _ViewNode? = self
+        var plain = false
+        var implicit: Animation? = nil
         while let node = n {
-            if let a = node.implicitAnimation { return a }
+            if implicit == nil, let a = node.implicitAnimation { implicit = a }
+            if let recorded = node.invalidationAnimation {
+                if let a = recorded { return a }
+                plain = true
+            }
             n = node.parent
         }
-        return nil
+        if plain { return implicit }
+        return root?.transactionAnimation ?? implicit
     }
 
     /// The animation for a change to this node's own values (a decoration's offset or
@@ -977,7 +999,10 @@ public final class _ViewRoot: NSHostingRoot {
     private var animating: [_ViewNode] = []
     private var displayLink: CADisplayLink?
 
-    init<V: View>(content: V) { contentBox = _ViewBox(content) }
+    init<V: View>(content: V) {
+        contentBox = _ViewBox(content)
+        if NSView._liveTraceExtra == nil { NSView._liveTraceExtra = { "\(_ViewNode._live) view nodes, " } }
+    }
 
     func setContent<V: View>(_ content: V) {
         contentBox = _ViewBox(content)
