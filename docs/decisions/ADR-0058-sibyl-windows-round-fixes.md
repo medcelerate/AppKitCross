@@ -718,6 +718,64 @@ per-line work above; the keep margin (realized rows reach ~70 at the live edge o
 host, more on the PC's taller window); the tap's per-callback `AVAudioPCMBuffer`s and the
 mel vector (Sibyl); round 6's list.
 
+## Round 9: the slots that did not add up, the rows a row low
+
+The PC's round 8 (8483392 + d5102c4): a landed line costs ~60 ms whatever the line count
+(round 7: 100–170 ms twice per line by 450), the meter no longer holds, a paired landing's
+new line starts at ~15 % alpha and no frame shows two opaque lines at one y, private
+bytes ~0.3 MB a line (3.7 before), views ≈ layers and flat. Still there: the Matrix
+doubling, now with `list slot check` lines (a layout fault, not stale composition) that
+`APPKITWIN_FULL_LAYOUT=1` removes; a `slots end at N, the list is M tall` line on every
+Combined Log append, about a point; the 1 px jitter 50 ms after each landing; the Matrix
+landing at ~2× the Combined Log's; a view switch keeping ~70 MB; view nodes +1.3 a line.
+
+### The slots that did not add up
+
+A list's height comes from `sizeThatFits`, memoised; its rows' slots come from `place`.
+Rows realized or de-realized between the two (the band moves when the clip view follows the
+live edge, and a settle pass places without measuring again) measure differently from their
+estimate, so the document was about a point taller than its rows: the live edge sat a point
+high and corrected a frame later, the PC's 1 px jitter on every landing, and the matrix
+columns reported the mismatch on every append. `_ListRowsPrimitive.place` now compares its
+slot end with the rect it was given and, on a mismatch it has not reported before, asks
+for a measurement (`invalidateMeasurement`), which the root's settle loop answers in the
+same layout with the rows as they now are; the same mismatch twice is left alone so a list
+that cannot agree does not loop. With the two in step, `ScrollViewProxy.scrollTo` no longer
+re-runs the reader's content (every `ForEach` element boxed and reconciled again per line)
+and asks for a layout pass instead, which the stale height had blocked in round 8: a landed
+line now costs 39 measures and 33 placements (51 / 36 in round 8).
+
+### The rows a row low
+
+The PC's `list slot check` lines said the matrix columns' last kept rows sat exactly one
+row pitch below their slots and stayed there for a hundred landings while the rows moved up
+under them, and `APPKITWIN_FULL_LAYOUT=1` (no skips) cured it. The host reproduced it once
+the test had the trigger: a list placed in a taller rect than it was measured for. The
+list's measurement is memoised by width alone (the scroll view proposes no height), so a
+maximize places it from the memo in a taller rect, the band grows, and `place` realizes
+rows that `sizeThatFits` had left as slots. In that one pass `nodes` was collected before
+the realization, so the row placed is still the `ForEach` element (the `.id` wrapper), which
+gets `hasLaidOut`; from the next pass on the list places the leaf below it and only passes
+through the element, whose `needsSync` stays false. Every later skipping sync
+(`syncBackingViews`/`syncFrames(skipsClean:)`) returned early at that element and the
+leaf's `_TextView` was never synced again, until the row was de-realized. `_ViewNode.place`
+now marks the ancestors of a placed node as needing a sync up to the first that already
+does (normally its parent, placed in the same pass), so the skipping sync reaches every
+placed node whatever path placed it. Nine matrix tests, the maximize case failing before
+the fix (rows 25–32 one pitch low) and passing after. On the PC the parked rows were the
+last ones, so what realized them in `place` there is inferred (the live-edge scroll, or the
+re-measure the mismatch now asks for); `APPKITWIN_TRACE` prints `list realized row N in
+place (not in sizeThatFits)` when it happens.
+
+### Left for a later round
+
+The Combined Log switch (~2.3 s) and Home (~1.2 s) at ~490 lines: one layout of a long
+list's first screen, a round of its own. The Matrix landing at ~2× the Combined Log's (two
+columns, each a list; the per-line work is per list). The ~70 MB a view switch keeps
+(committed heap under the switch's 136 new surfaces and views). View nodes +1.3 a line:
+the deferred rows' element nodes, by design one per line. The mel `std::vector` stack
+(Sibyl; the PC doubts the attribution). The luminance shimmer 200–500 ms after a landing.
+
 ## What the PC's baseline run settled
 
 The PC ran the same 2,812-line session on main (ce704c5) beside round 1 (d5f4546), debug
@@ -784,6 +842,10 @@ builds, in the round checklist's numbering:
   the scroll before the first pass, a resize in the switch turn, a short log; all four
   failed on the anchor bug before the fix); the full host suite passes (1,333 tests, 0 failures). The
   transform and counter changes have no Windows-only path.
+- Host, round 9: `SwiftUIListMatrixSwitchTests` (nine cases; `testLandingsAfterTheWindowIsMaximized`
+  reproduced the parked rows: rows 25–32 one pitch low before the fix), `ListAppendCostTests`
+  (39 measures, 33 placements a line, flat from 100 to 600 lines), the live-edge, lazy,
+  scroll and animation suites; the full host suite passes (1,337 tests, 0 failures).
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

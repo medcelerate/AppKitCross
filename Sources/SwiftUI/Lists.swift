@@ -414,6 +414,8 @@ final class _ListRowsPrimitive: _Primitive {
     private var visibleBand: ClosedRange<CGFloat> = 0...800
     /// Layout passes placed (tests count how many a scroll costs).
     private(set) var layoutPasses = 0
+    /// The slot end a placement last disagreed with its height about (nil: they agreed).
+    private var lastHeightMismatch: CGFloat?
     /// Rows realized, then de-realized again (tests).
     private(set) var derealizedCount = 0
     func refreshBand() {
@@ -703,6 +705,7 @@ final class _ListRowsPrimitive: _Primitive {
                 let element = elementNode(of: r)
                 if element.transition == nil { element.transition = .opacity }
             }
+            let wasDeferred = r.isDeferred
             if !realizeIfNeeded(r, top: y - rect.minY) {
                 // Not near the visible rows: its slot (estimated, or measured before it was
                 // de-realized), with its separator; the row itself has nothing to place
@@ -716,6 +719,11 @@ final class _ListRowsPrimitive: _Primitive {
                 y += h
                 continue
             }
+            // A row the measure pass left as a slot and this placement realized (the band
+            // moved between the two: the window grew, the clip view followed the live edge).
+            // Its slot was estimated when the list was measured, so the mismatch check below
+            // asks for another measurement; the PC's parked matrix rows began here.
+            if wasDeferred, NSView._traceInvalidation { NSView._trace("list realized row \(i) in place (not in sizeThatFits), band \(band)") }
             if let traits = _ListRowDecorationPrimitive.traits(of: r) {
                 if traits.separatorHidden.contains(.top) { hiddenAbove.insert(i) }
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
@@ -750,6 +758,25 @@ final class _ListRowsPrimitive: _Primitive {
         slotHeights = slots
         hasDeferredRows = deferredRows
         if realizedRows > 0 { estimatedRowHeight = (realizedHeights / CGFloat(realizedRows)).rounded() }
+        // The rows' slots have to end where the list's measured height says: the height came
+        // from `sizeThatFits`, memoised, and rows realized or de-realized since (in this very
+        // placement, when the band moved between the two) measure differently from their
+        // estimate. Off by a point, the document was a point taller than its rows, the live
+        // edge sat a point high and settled a frame later (the PC's 1 px jitter on every
+        // landing, ADR-0058 round 9) and the matrix columns' lists read "slots end at N, the
+        // list is M tall" on every append. A mismatch asks for a settle pass, which measures
+        // again with the rows as they now are; the same mismatch twice is left alone, so a
+        // list that cannot agree (a row wider than its proposal) does not loop.
+        let slotsEnd = (y - rect.minY).rounded(toPlaces: 3)
+        if abs(slotsEnd - rect.height) > 0.5 {
+            if lastHeightMismatch != slotsEnd {
+                lastHeightMismatch = slotsEnd
+                if NSView._traceInvalidation { NSView._trace("list slots end at \(slotsEnd), placed \(rect.height) tall: measuring again") }
+                node.invalidateMeasurement()
+            }
+        } else {
+            lastHeightMismatch = nil
+        }
         // The rows' separators and selection repaint only when they moved or changed.
         if view.rowFrames != frames || view.hiddenSeparatorsAbove != hiddenAbove || view.hiddenSeparatorsBelow != hiddenBelow {
             // Only the rows that moved, changed size or gained or lost a separator: a line
@@ -1205,5 +1232,12 @@ final class _TableCellsPrimitive: _Primitive {
             c.place(in: CGRect(x: x, y: rect.midY - s.height / 2, width: min(s.width, ws[i]), height: s.height).integralIfNeeded)
             x += ws[i] + _TableCellsPrimitive.spacing
         }
+    }
+}
+
+private extension CGFloat {
+    func rounded(toPlaces places: Int) -> CGFloat {
+        let m = pow(10, CGFloat(places))
+        return (self * m).rounded() / m
     }
 }

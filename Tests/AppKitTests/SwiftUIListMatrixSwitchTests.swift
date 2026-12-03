@@ -266,3 +266,219 @@ final class SwiftUIListMatrixSwitchTests: XCTestCase, @unchecked Sendable {
         MainActor.assumeIsolated { runSwitch(count: 60) }
     }
 }
+
+// MARK: Landings after the switch (Sibyl's exact structure)
+
+// The PC's release build traced `list slot check:` lines a few landings after the switch:
+// the last kept rows' texts one row pitch below their slots, parked there for many landings
+// while their slots moved, the newest row correct and so drawn over the stale one above it.
+// `APPKITWIN_FULL_LAYOUT=1` made it go away: a skipped placement or sync.
+
+private struct _Segment: Identifiable, Equatable { let id: Int; let text: String }
+
+@Observable @MainActor private final class _LandingModel {
+    var matrix = false
+    var segments: [[_Segment]]
+    var volatile: [String]
+    var nextID = 0
+    init(columns: Int, count: Int) {
+        segments = Array(repeating: [], count: columns)
+        volatile = Array(repeating: "", count: columns)
+        for i in 0..<count { land(i % columns, partials: false) }
+    }
+    func text(_ c: Int, _ id: Int) -> String { "C\(c) line \(id): cue \(id % 7) standby" }
+    /// One line lands: its in-flight text grows, then commits as a segment.
+    func land(_ c: Int, partials: Bool = true) {
+        nextID += 1
+        segments[c].append(_Segment(id: nextID, text: text(c, nextID)))
+        volatile[c] = ""
+    }
+}
+
+private struct _LandingRow: View {
+    let segment: _Segment
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(segment.text)
+                .font(.system(size: 15))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 1)
+    }
+}
+
+private struct _LandingVolatileRow: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text).font(.system(size: 15)).foregroundColor(.secondary).italic()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 1)
+    }
+}
+
+private struct _LandingLiveList<Content: View>: View {
+    let trigger: String
+    let animation: Animation?
+    @ViewBuilder var content: () -> Content
+    private func sentinel(_ id: String) -> some View {
+        Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).id(id)
+    }
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                sentinel("top")
+                content()
+                sentinel("bottom")
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .animation(animation, value: trigger)
+            .onChange(of: trigger) { Task { @MainActor in withAnimation(animation) { proxy.scrollTo("bottom", anchor: .bottom) } } }
+            .onAppear { Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) } }
+        }
+    }
+}
+
+private struct _LandingColumn: View {
+    let model: _LandingModel
+    let column: Int
+    let animation: Animation?
+    var expanded: some View {
+        let segments = Array(model.segments[column].suffix(120))
+        let volatile = model.volatile[column]
+        return VStack(spacing: 0) {
+            HStack { Text("Channel \(column)").fontWeight(.semibold); Spacer() }.padding(6)
+            _LandingLiveList(trigger: "\(segments.count)|\(volatile)", animation: animation) {
+                ForEach(segments) { segment in
+                    _LandingRow(segment: segment).id(segment.id)
+                }
+                if !volatile.isEmpty { _LandingVolatileRow(text: volatile) }
+            }
+            .listStyle(.plain)
+            .frame(maxHeight: .infinity)
+        }
+    }
+    var body: some View {
+        Group { expanded }
+            .overlay(alignment: .top) { Rectangle().fill(Color.blue).frame(height: 3) }
+            .background(Color.clear)
+    }
+}
+
+private struct _LandingRoot: View {
+    let model: _LandingModel
+    let animation: Animation?
+    var body: some View {
+        if model.matrix {
+            GeometryReader { geometry in
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(0..<model.segments.count, id: \.self) { c in
+                            _LandingColumn(model: model, column: c, animation: animation)
+                                .frame(width: 320, height: max(120, geometry.size.height))
+                            Rectangle().fill(Color.gray).frame(width: 6, height: max(120, geometry.size.height))
+                        }
+                    }
+                }
+            }
+        } else {
+            let all = model.segments.joined().sorted { $0.id < $1.id }
+            _LandingLiveList(trigger: "\(all.count)", animation: animation) {
+                ForEach(all) { _LandingRow(segment: $0).id($0.id) }
+            }
+        }
+    }
+}
+
+extension SwiftUIListMatrixSwitchTests {
+    /// Every column's list: its primitive, and each realized segment row's text frame in the
+    /// list's coordinates by segment id, with the slot it should sit in.
+    @MainActor private func landingCheck(_ h: NSView, _ model: _LandingModel, _ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        var primitives: [_ListRowsPrimitive] = []
+        func visit(_ n: _ViewNode) {
+            if let p = n.primitive as? _ListRowsPrimitive { primitives.append(p) }
+            n.children.forEach(visit)
+        }
+        if let root = ((h as? NSHostingView<_LandingRoot>)?.hostingRoot as? _ViewRoot)?.rootNode { visit(root) }
+        XCTAssertEqual(primitives.count, model.segments.count, "one list per column \(when)", file: file, line: line)
+        for (c, p) in primitives.enumerated() {
+            XCTAssertEqual(p.slotMismatches(), [], "column \(c): views disagree with the layout \(when)", file: file, line: line)
+            let list = p.view
+            let shown = Array(model.segments[c].suffix(120))
+            for t in _views(list).compactMap({ $0 as? _TextView }) {
+                let s = t.storage.string
+                guard let r = s.range(of: " line "), let id = Int(s[r.upperBound...].prefix { $0.isNumber }),
+                      let k = shown.firstIndex(where: { $0.id == id }) else { continue }
+                let slots = list.rowFrames
+                guard slots.indices.contains(k + 1) else { XCTFail("column \(c): no slot for line \(id) \(when)", file: file, line: line); continue }
+                let f = t.convert(t.bounds, to: list)
+                XCTAssertEqual(f.minY, slots[k + 1].minY + 7, accuracy: 0.5, "column \(c): line \(id) (row \(k + 1)) text at \(f) vs slot \(slots[k + 1]) \(when)", file: file, line: line)
+            }
+        }
+    }
+
+    @MainActor private func runLandings(animation: Animation?, count: Int = 300, landings: Int = 14, partials: Int = 2, height: CGFloat = 1000, maximizeTo: CGFloat? = nil) {
+        let holdBefore = NSScrollView._overlayHoldInterval
+        NSScrollView._overlayHoldInterval = 3600
+        defer { NSScrollView._overlayHoldInterval = holdBefore }
+        let model = _LandingModel(columns: 2, count: count)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: NSSize(width: 1200, height: height)), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let h = NSHostingView(rootView: _LandingRoot(model: model, animation: animation))
+        window.contentView = h
+        window.makeKeyAndOrderFront(nil)
+        let host = window._platformWindow as! HostWindow
+        turn(host)
+        model.matrix = true
+        turn(host)
+        for _ in 0..<5 { turn(host) }
+        landingCheck(h, model, "after the switch")
+        if let maximizeTo {
+            // Maximized after the switch: the columns grow taller at the same width, so the
+            // lists are placed in a taller rect without being measured again (their memo is
+            // keyed by the width alone), and the band grown with the visible rows realizes
+            // rows in that placement.
+            window.setFrame(NSRect(x: 0, y: 0, width: 1200, height: maximizeTo), display: false)
+            turn(host)
+            for _ in 0..<3 { turn(host) }
+            landingCheck(h, model, "maximized")
+        }
+        for i in 0..<landings {
+            let c = i % 2
+            for p in 0..<partials {
+                model.volatile[c] = "partial \(p) of the next" + String(repeating: " word", count: p)
+                turn(host)
+            }
+            model.land(c)
+            turn(host)
+            for _ in 0..<12 { CARuntime.tick(); settle(host) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05)); turn(host)
+            landingCheck(h, model, "after landing \(i)")
+        }
+        window.close()
+    }
+
+    func testLandingsAfterTheSwitchKeepEveryTextInItsSlot() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { runLandings(animation: nil) }
+    }
+    func testAnimatedLandingsAfterTheSwitchKeepEveryTextInItsSlot() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { runLandings(animation: .easeOut(duration: 0.15)) }
+    }
+    /// The PC's case: the window maximized after the switch, then lines land. The taller
+    /// placement realizes rows in `_ListRowsPrimitive.place` (no re-measure: the list's memo
+    /// is keyed by width), which places their ForEach elements directly once; before the fix
+    /// in `_ViewNode.place` the sync stopped at those elements from then on and their texts
+    /// stayed a row pitch below their slots as each landing moved the rows up.
+    func testLandingsAfterTheWindowIsMaximized() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { runLandings(animation: nil, height: 500, maximizeTo: 1100) }
+    }
+    func testLandingsWithoutPartialsAfterTheSwitch() throws {
+        try requireHostBackend()
+        MainActor.assumeIsolated { runLandings(animation: nil, partials: 0) }
+    }
+}

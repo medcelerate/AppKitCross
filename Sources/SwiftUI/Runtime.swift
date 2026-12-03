@@ -606,6 +606,16 @@ public final class _ViewNode {
         }
         needsPlace = false
         needsSync = true
+        // The sync walks down to this node only through ancestors that need it: one that a
+        // container usually places through (a ForEach element, an `.id` wrapper) but that was
+        // placed itself once keeps `hasLaidOut` with `needsSync` false, and a skipping sync
+        // stopped there for good. A list realizes a deferred row in `place` when the band
+        // moved without a re-measure (a taller window, a reader's `scrollTo`), and places
+        // that row's element directly in that one pass; from the next pass on it places the
+        // leaf below it, and the leaf's text stayed parked a row pitch off its slot while the
+        // rows moved up under it (Sibyl's matrix after a maximize, ADR-0058).
+        var up = parent
+        while let p = up, !p.needsSync { p.needsSync = true; up = p.parent }
         placedGeneration = generation
         _ViewNode._placeObserver?(self)
         let moved = rect != frame

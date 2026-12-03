@@ -97,7 +97,15 @@ public struct ScrollViewProxy {
         let key = AnyHashable(id)
         reader.pending = (key, anchor)
         _ = _ScrollViewReaderPrimitive.scroll(in: reader.node, to: key, anchor: anchor)
-        reader.node?.setNeedsUpdate()
+        // A layout pass for the pending scroll, not a re-run of the reader's content: that
+        // re-ran the whole List body (every ForEach element boxed and reconciled again) for
+        // each line a transcript appended and followed (ADR-0058 round 9). The transaction
+        // is noted as an invalidation's would be, so a `withAnimation` around the call still
+        // scopes the pass.
+        if let node = reader.node {
+            node.root?.noteTransaction(Transaction._current, on: node)
+            node.invalidateMeasurement()
+        }
     }
 }
 
