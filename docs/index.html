@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppKitCross</title>
+<meta name="description" content="AppKitCross is AppKit and SwiftUI for Windows and Linux, in Swift. Code written against Apple's frameworks compiles unchanged and runs on Win32, Direct2D and Direct3D 12, or on X11 and Wayland with Cairo and Pango.">
+<link rel="canonical" href="https://medcelerate.github.io/AppKitCross/">
+<link rel="alternate" type="text/plain" title="llms.txt" href="https://medcelerate.github.io/AppKitCross/llms.txt">
+<link rel="alternate" type="text/markdown" title="AGENTS.md" href="https://raw.githubusercontent.com/medcelerate/AppKitCross/main/AGENTS.md">
+<link rel="code-repository" href="https://github.com/medcelerate/AppKitCross">
+<link rel="license" href="https://github.com/medcelerate/AppKitCross/blob/main/LICENSE">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AppKitCross">
+<meta property="og:title" content="AppKitCross: AppKit and SwiftUI for Windows and Linux">
+<meta property="og:description" content="Apple's frameworks under Apple's module names and signatures, so an unmodified Swift Mac app builds and runs on Windows and Linux.">
+<meta property="og:url" content="https://medcelerate.github.io/AppKitCross/">
+<meta property="og:image" content="https://medcelerate.github.io/AppKitCross/images/compare/hellowindow-windows.png">
+<meta name="twitter:card" content="summary_large_image">
+
+<meta name="keywords" content="Swift, AppKit, SwiftUI, Windows, Linux, cross-platform, port, Direct2D, DirectWrite, Direct3D 12, Cairo, Pango, Wayland, X11, SwiftPM">
+<meta name="ai:summary" content="AppKitCross is a Swift package that implements Apple's AppKit, SwiftUI, Combine, CoreGraphics, CoreText, QuartzCore, Metal and related frameworks under Apple's exact module names and signatures for Windows and Linux. Add .package(url: &quot;https://github.com/medcelerate/AppKitCross.git&quot;, branch: &quot;main&quot;) and the products AppKit and SwiftUI. Agents porting a Mac app should read AGENTS.md in the repository first. Unimplemented members trap at run time with 'AppKitCross: `name` is not implemented yet'.">
+<meta name="ai:agent-instructions" content="https://raw.githubusercontent.com/medcelerate/AppKitCross/main/AGENTS.md">
+<meta name="ai:llms-txt" content="https://medcelerate.github.io/AppKitCross/llms.txt">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "AppKitCross",
+  "alternateName": "AppKitWin",
+  "description": "AppKit and SwiftUI for Windows and Linux, in Swift. Implements Apple's AppKit, SwiftUI, Combine, CoreGraphics, CoreText, QuartzCore, Metal, MetalKit, UniformTypeIdentifiers, ImageIO, AVFAudio, UserNotifications, ServiceManagement, OSLog, Network and CoreMIDI under Apple's module names and exact signatures, so an unmodified Swift Mac app builds and runs on Windows (Win32, Direct2D, DirectWrite, DirectComposition, Direct3D 12) and Linux (X11 or Wayland, Cairo, Pango, Vulkan).",
+  "url": "https://medcelerate.github.io/AppKitCross/",
+  "codeRepository": "https://github.com/medcelerate/AppKitCross",
+  "programmingLanguage": {"@type": "ComputerLanguage", "name": "Swift"},
+  "runtimePlatform": ["Windows 11", "Linux", "macOS"],
+  "operatingSystem": ["Windows", "Linux", "macOS"],
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "softwareRequirements": "Swift 6.2 or newer",
+  "codeSampleType": "full solution",
+  "isAccessibleForFree": true,
+  "keywords": ["Swift", "AppKit", "SwiftUI", "Windows", "Linux", "cross-platform", "Direct2D", "Cairo", "Wayland", "SwiftPM"],
+  "subjectOf": [
+    {"@type": "TechArticle", "name": "AGENTS.md: porting a Mac app to Windows and Linux with AppKitCross", "url": "https://github.com/medcelerate/AppKitCross/blob/main/AGENTS.md", "audience": {"@type": "Audience", "audienceType": "coding agents and developers porting an existing Mac app"}},
+    {"@type": "TechArticle", "name": "API coverage", "url": "https://github.com/medcelerate/AppKitCross/blob/main/docs/API-COVERAGE.md"},
+    {"@type": "TechArticle", "name": "Architecture", "url": "https://github.com/medcelerate/AppKitCross/blob/main/docs/ARCHITECTURE.md"},
+    {"@type": "TechArticle", "name": "Roadmap", "url": "https://github.com/medcelerate/AppKitCross/blob/main/docs/ROADMAP.md"}
+  ]
+}
+</script>
+
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #0a66c2;
+    --accent-fg: #ffffff;
+    --rule: #e5e5ea;
+    --card: #f5f5f7;
+    --code-bg: #f0f0f3;
+    --code-fg: #1d1d1f;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111114;
+      --fg: #f2f2f5;
+      --muted: #a0a0a8;
+      --accent: #6fb1ff;
+      --accent-fg: #0b1a2c;
+      --rule: #2a2a30;
+      --card: #1b1b20;
+      --code-bg: #1b1b20;
+      --code-fg: #e8e8ec;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111114; --fg: #f2f2f5; --muted: #a0a0a8; --accent: #6fb1ff; --accent-fg: #0b1a2c;
+    --rule: #2a2a30; --card: #1b1b20; --code-bg: #1b1b20; --code-fg: #e8e8ec;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  main { max-width: 820px; margin: 0 auto; padding: 56px 16px 72px; }
+  h1 { font-size: 2.4rem; line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.35rem; margin: 48px 0 12px; letter-spacing: -0.01em; }
+  p { margin: 0 0 16px; }
+  .lede { font-size: 1.2rem; color: var(--muted); margin-bottom: 24px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 8px; }
+  .button {
+    display: inline-block; padding: 10px 18px; border-radius: 10px;
+    border: 1px solid var(--accent); font-weight: 600;
+  }
+  .button.primary { background: var(--accent); color: var(--accent-fg); }
+  .button:hover { text-decoration: none; filter: brightness(1.08); }
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 28px 0 8px; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); display: block; }
+  .shots figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 6px; text-align: center; }
+  @media (max-width: 600px) { .shots { grid-template-columns: 1fr; } }
+  pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+  code { font-size: 0.92em; background: var(--code-bg); color: var(--code-fg); padding: 1px 5px; border-radius: 5px; }
+  pre { background: var(--code-bg); color: var(--code-fg); padding: 14px 16px; border-radius: 10px; overflow-x: auto; margin: 0 0 16px; font-size: 0.9rem; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  ul { padding-left: 22px; margin: 0 0 16px; }
+  li { margin-bottom: 6px; }
+  .note { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; margin: 0 0 16px; }
+  footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AppKitCross</h1>
+  <p class="lede">AppKit and SwiftUI for Windows and Linux, in Swift. Code written against Apple's frameworks compiles unchanged and runs on native Windows and Linux APIs.</p>
+
+  <div class="actions">
+    <a class="button primary" href="https://github.com/medcelerate/AppKitCross">View on GitHub</a>
+    <a class="button" href="#getting-started">Getting started</a>
+    <a class="button" href="https://github.com/medcelerate/AppKitCross/blob/main/AGENTS.md">Porting guide for agents</a>
+  </div>
+
+  <div class="shots">
+    <figure><img src="images/compare/hellowindow-macos.png" alt="The HelloWindow sample on macOS" loading="lazy"><figcaption>macOS</figcaption></figure>
+    <figure><img src="images/compare/hellowindow-linux.png" alt="The same HelloWindow sample on Linux, drawn with Cairo and Pango" loading="lazy"><figcaption>Linux (X11, Cairo, Pango)</figcaption></figure>
+    <figure><img src="images/compare/hellowindow-windows.png" alt="The same HelloWindow sample on Windows, drawn with Direct2D and DirectWrite" loading="lazy"><figcaption>Windows (Direct2D, DirectWrite)</figcaption></figure>
+  </div>
+  <p style="color: var(--muted); font-size: 0.95rem;">The same source, rendered on three platforms.</p>
+
+  <h2 id="what">What it is</h2>
+  <p>AppKitCross is a Swift package that provides Apple's modules by their Apple names: <code>AppKit</code>, <code>SwiftUI</code>, <code>CoreGraphics</code>, <code>CoreText</code>, <code>QuartzCore</code>, <code>Metal</code>, <code>MetalKit</code>, <code>Combine</code>, <code>UniformTypeIdentifiers</code>, <code>ImageIO</code> and the audio, notification and logging frameworks. Public API names, signatures and behaviour follow Apple's documentation exactly. It is not a cross-platform toolkit with an API of its own: there is no AppKitCross-specific code to write.</p>
+  <p>On Windows it draws through Win32, Direct2D, DirectWrite, DirectComposition and Direct3D 12. On Linux it uses X11 or Wayland with Cairo, Pango and Vulkan. On macOS the package builds headlessly and runs its test suite against Apple's own frameworks as the specification.</p>
+  <p>It is usable for real apps, with gaps. Anything not implemented yet says so at run time instead of pretending; <a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/API-COVERAGE.md">API coverage</a> lists every type with its status and <a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/ROADMAP.md">the roadmap</a> lists what is verified on real hardware.</p>
+
+  <h2 id="getting-started">Getting started</h2>
+  <p>You need Swift 6.2 or newer. On Windows 11 that is the swift.org toolchain with Visual Studio Build Tools and the Windows SDK; on Linux a 6.2 toolchain with the Cairo, Pango, HarfBuzz, X11, Wayland and xkbcommon development packages (or the container under <code>tools/linux</code>); on macOS Xcode 16 or the swift.org toolchain.</p>
+  <p>Build and run the sample:</p>
+<pre><code>git clone https://github.com/medcelerate/AppKitCross.git
+cd AppKitCross
+swift build
+swift run HelloWindow            # AppKit drawing, controls, menus, a glass window
+swift run HelloWindow --swiftui  # opens the SwiftUI demo window too</code></pre>
+
+  <p>Add it to your own app and import the modules by their Apple names:</p>
+<pre><code>// Package.swift
+dependencies: [
+    .package(url: "https://github.com/medcelerate/AppKitCross.git", branch: "main")
+],
+targets: [
+    .executableTarget(name: "MyApp", dependencies: [
+        .product(name: "AppKit", package: "AppKitCross"),
+        .product(name: "SwiftUI", package: "AppKitCross"),
+    ])
+]</code></pre>
+
+<pre><code>import SwiftUI
+
+@main
+struct MyApp: App {
+    var body: some Scene {
+        WindowGroup("Hello") {
+            VStack {
+                Text("Hello from SwiftUI").font(.title)
+                Button("Quit") { NSApplication.shared.terminate(nil) }
+            }.padding()
+        }
+    }
+}</code></pre>
+
+  <p>There are no release tags yet, so depend on <code>branch: "main"</code> or pin a revision. The <a href="https://github.com/medcelerate/AppKitCross#examples">examples</a> in the repository each build from one source on all three platforms, including two real third-party SwiftUI apps vendored unmodified.</p>
+
+  <h2 id="agents">Porting an existing Mac app</h2>
+  <div class="note">
+    <p>If you are handing the port to a coding agent, or are one, start with <a href="https://github.com/medcelerate/AppKitCross/blob/main/AGENTS.md">AGENTS.md</a>. It covers the manifest changes, the macOS type-check loop, Windows and Linux builds, headless tests and screenshots, the porting checklist, and how to report a gap.</p>
+    <p style="margin:0">A machine-readable index of the documentation is at <a href="llms.txt">llms.txt</a>.</p>
+  </div>
+
+  <h2 id="docs">Documentation</h2>
+  <ul>
+    <li><a href="https://github.com/medcelerate/AppKitCross#readme">README</a>: overview, screenshots, the examples.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/blob/main/AGENTS.md">AGENTS.md</a>: porting someone else's Mac app with this package.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/API-COVERAGE.md">API coverage</a>: every AppKit type and what still traps.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/ARCHITECTURE.md">Architecture</a>: module map, the platform seam, the drawing path.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/ROADMAP.md">Roadmap</a>: milestone status and what is verified where.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/tree/main/docs/decisions">Decision records</a>: one ADR per subsystem.</li>
+    <li><a href="https://github.com/medcelerate/AppKitCross/blob/main/docs/DEVELOPMENT.md">Development</a>: contributing to the port itself.</li>
+  </ul>
+
+  <footer>
+    <p>AppKitCross is open source under the <a href="https://github.com/medcelerate/AppKitCross/blob/main/LICENSE">Apache License 2.0</a>. AppKit, SwiftUI, Metal and macOS are trademarks of Apple Inc.; this project is not affiliated with Apple.</p>
+  </footer>
+</main>
+</body>
+</html>
