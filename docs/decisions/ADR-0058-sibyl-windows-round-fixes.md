@@ -784,6 +784,17 @@ Rows, slots and the document are now whole points (`_ListRowsPrimitive.wholeHeig
 measured height rounded up), as SwiftUI lays text out. The full host suite, the pixel suites
 included, passes unchanged.
 
+### The two ends of a list
+
+Round 10 on the PC: slot check and matrix clean; the jitter still there, now located. On
+every landing the clip view's origin was set twice, N and then N − 1 a frame later. Two
+targets: the live-edge anchor scrolls to the document's end, Sibyl's `scrollTo` of the bottom
+sentinel with a bottom anchor scrolls to the sentinel's own bottom, and the list put a
+separator's point after its last row, so the two differed by one. Separators lie between
+rows: the last row has no gap after it now, in `sizeThatFits`, in `place` and in a deferred
+last slot, and a list ends where its last row does, so both targets are the same point. The
+full host suite passes unchanged.
+
 ### Left for a later round
 
 The Combined Log switch (~2.3 s) and Home (~1.2 s) at ~490 lines: one layout of a long
@@ -864,6 +875,7 @@ builds, in the round checklist's numbering:
   (39 measures, 33 placements a line, flat from 100 to 600 lines), the live-edge, lazy,
   scroll and animation suites; the full host suite passes (1,337 tests, 0 failures).
   With the slot check corrected and whole-point rows: 1,337 tests, 0 failures again.
+  Without the gap after a list's last row: 1,337 tests, 0 failures again.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame

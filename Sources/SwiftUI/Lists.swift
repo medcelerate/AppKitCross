@@ -649,20 +649,26 @@ final class _ListRowsPrimitive: _Primitive {
         let all = rows(node)
         derealizeFarRows(all)
         for (i, r) in all.enumerated() {
+            // Separators lie between rows: the last row has no gap after it, so the list ends
+            // where its last row does. With a gap after it, a `scrollTo` of the last row with a
+            // bottom anchor and the live-edge anchor (the document's end) disagreed by that
+            // point, and the clip view went a point too far and came back a frame later on
+            // every landing (ADR-0058 round 10's 1 px jitter).
+            let last = i == all.count - 1
             if !realizeIfNeeded(r, top: height) {
-                height += slotHeight(of: r)
+                height += slotHeight(of: r) - (last ? 1 : 0)
                 continue
             }
             if _ListRowDecorationPrimitive.traits(of: r) != nil {
                 // A decorated row (listRowInsets/Background/Separator) insets itself.
                 let s = r.sizeThatFits(ProposedViewSize(width: rowWidth, height: nil))
-                height += Self.wholeHeight(s.height) + 1
+                height += Self.wholeHeight(s.height) + (last ? 0 : 1)
                 width = max(width, s.width)
                 continue
             }
             let m = metrics(of: r, index: i)
             let s = r.sizeThatFits(ProposedViewSize(width: rowWidth.map { max(0, $0 - m.leading - m.trailing) }, height: nil))
-            height += Self.wholeHeight(s.height) + m.top + m.bottom + m.gap
+            height += Self.wholeHeight(s.height) + m.top + m.bottom + (last ? 0 : m.gap)
             width = max(width, s.width + m.leading + m.trailing)
         }
         return CGSize(width: proposal.width.map { $0.isFinite ? max($0, width) : width } ?? width, height: height)
@@ -719,7 +725,7 @@ final class _ListRowsPrimitive: _Primitive {
                 // Not near the visible rows: its slot (estimated, or measured before it was
                 // de-realized), with its separator; the row itself has nothing to place
                 // until it is realized.
-                let h = slotHeight(of: r)
+                let h = slotHeight(of: r) - (i == nodes.count - 1 ? 1 : 0)      // no gap after the last row
                 let slot = CGRect(x: 0, y: y - rect.minY, width: rect.width, height: h)
                 frames.append(slot)
                 rowFrames[ObjectIdentifier(r)] = slot
@@ -744,7 +750,7 @@ final class _ListRowsPrimitive: _Primitive {
                 rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
                 rowFrames[slotKey(of: r)] = frames[frames.count - 1]
                 slots[slotKey(of: r)] = h + 1
-                y += h + 1
+                y += h + (i == nodes.count - 1 ? 0 : 1)          // separators lie between rows
                 continue
             }
             let m = metrics(of: r, index: i)
@@ -763,7 +769,7 @@ final class _ListRowsPrimitive: _Primitive {
             rowFrames[slotKey(of: r)] = frames[frames.count - 1]
             slots[slotKey(of: r)] = rowHeight + m.gap
             if !supplementary.contains(i) { realizedHeights += rowHeight + m.gap; realizedRows += 1 }
-            y += rowHeight + m.gap
+            y += rowHeight + (i == nodes.count - 1 ? 0 : m.gap)   // separators lie between rows
         }
         lastRowFrames = rowFrames
         slotHeights = slots
