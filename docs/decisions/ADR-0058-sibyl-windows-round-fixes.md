@@ -876,6 +876,14 @@ builds, in the round checklist's numbering:
   scroll and animation suites; the full host suite passes (1,337 tests, 0 failures).
   With the slot check corrected and whole-point rows: 1,337 tests, 0 failures again.
   Without the gap after a list's last row: 1,337 tests, 0 failures again.
+- Windows PC rounds 9–11 (92fb19e, ac0e6d7, 777e975 + Sibyl d5102c4, release): the matrix
+  clean through a switch at ~300 lines, a maximize and a restore, both columns on their
+  newest line (zero `list slot check: row` lines; `list realized row N in place` fires at the
+  switch and the maximize, harmless now); a landing ~60 ms whatever the line count, the meter
+  free; private bytes ~0.3 MB a line; the slot check silent over a whole run; and in round 11
+  the first row band at a constant offset in all 265 changed frames with the clip origin set
+  once per append (round 10: 54 of 267 frames a pixel high, the origin set twice). The
+  deferred items are the ones under "Left for a later round" above.
 - Windows PC round 1: items 1, 3 (menus) and 8 passed; round 2 checks the popover
   rectangle, the log's wheel and keys, and brings the `APPKITWIN_TRACE_VIEWS` lines for the
   switch label and the chips; round 3 re-runs item 6 (live transcript to 1,000 lines: frame
