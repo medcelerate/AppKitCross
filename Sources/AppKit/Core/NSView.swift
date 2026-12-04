@@ -29,6 +29,11 @@ import CoreText
     private var _boundsSize: NSSize? = nil          // nil: bounds track the frame size
     private weak var _superview: NSView?
     private var _subviews: [NSView] = []
+    /// Whether the view draws nothing into its backing layer: a plain `NSView` that only
+    /// holds subviews (its `draw(_:)` is empty and it has no `updateLayer`). A native host
+    /// then gives the layer no surface. Not part of Apple's API; subclasses that are pure
+    /// containers may override it.
+    @MainActor open var _drawsNoLayerContent: Bool { type(of: self) == NSView.self && !wantsUpdateLayer }
     private weak var _window: NSWindow?
     private var _isHidden = false
     private var _needsDisplay = false
@@ -598,6 +603,69 @@ import CoreText
     /// Milliseconds on a monotonic clock, for `_traceFrames` lines.
     public static func _traceClock() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }
 
+    /// `APPKITWIN_TRACE_VIEWS=1`: every click logs the view tree under the clicked view's
+    /// grandparent (class, frame, frame in the window, hidden) and the ancestors up to the
+    /// window, each text with its measured width, the width it is laid out at, its line
+    /// count and the width of the ink it draws (rendered offscreen). For frames a UI
+    /// Automation tree does not show (the PC round of ADR-0058: a label clipped and chips
+    /// wrapping at widths the host lays out cleanly), and for telling a measurement that is
+    /// short of the ink from a layout that is short of the measurement.
+    nonisolated(unsafe) public static let _traceViews = ProcessInfo.processInfo.environment["APPKITWIN_TRACE_VIEWS"] != nil
+
+    /// What a view adds to its `_traceViews` line (texts: measurement against ink).
+    @MainActor open var _traceDetails: String { "" }
+
+    /// Logs the click's view tree (`_traceViews`): the hit view's ancestors, then the subtree
+    /// under its grandparent (or the content view when nothing was hit).
+    @MainActor public static func _traceViewTree(hit: NSView?, in window: NSWindow) {
+        func f(_ r: NSRect) -> String { "(\(r.minX), \(r.minY), \(r.width), \(r.height))" }
+        var ancestors: [NSView] = []
+        var v = hit?.superview
+        while let c = v { ancestors.append(c); v = c.superview }
+        _trace("views '\(window.title)' click hit \(hit.map { String(describing: type(of: $0)) } ?? "nothing") under: "
+               + ancestors.map { "\(type(of: $0)) \(f($0.convert($0.bounds, to: nil)))" }.joined(separator: " < "))
+        guard let start = hit?.superview?.superview ?? hit ?? window.contentView else { return }
+        func dump(_ view: NSView, depth: Int) {
+            guard depth < 12 else { return }
+            var line = String(repeating: "  ", count: depth) + "\(type(of: view)) frame \(f(view.frame)) window \(f(view.convert(view.bounds, to: nil)))"
+            if view.isHidden { line += " hidden" }
+            let details = view._traceDetails
+            if !details.isEmpty { line += " " + details }
+            _trace("views " + line)
+            for s in view.subviews { dump(s, depth: depth + 1) }
+        }
+        dump(start, depth: 0)
+    }
+
+    /// The width of the ink `draw` leaves in a transparent bitmap of `width` × `height`
+    /// points (a flipped, y-down graphics context is current while it runs): the right edge
+    /// of the rightmost pixel column with any alpha, in points. Nil without an offscreen
+    /// surface. Compares what a text measures with what it draws.
+    @MainActor public static func _inkWidth(width: CGFloat, height: CGFloat, draw: () -> Void) -> CGFloat? {
+        let w = max(1, width.rounded(.up)), h = max(1, height.rounded(.up))
+        guard let surface = Platform.backend.image.makeOffscreen(size: CGSize(width: w, height: h), scale: 1) else { return nil }
+        let ctx = surface.context
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: h)
+        ctx.scaleBy(x: 1, y: -1)
+        let previous = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        draw()
+        NSGraphicsContext.current = previous
+        ctx.restoreGState()
+        guard let image = surface.makeImage() else { return nil }
+        let px = NSBitmapImageRep._rgbaPixels(of: image)
+        var right = -1
+        for y in 0..<px.height {
+            var x = px.width - 1
+            while x > right {
+                if px.bytes[(y * px.width + x) * 4 + 3] > 8 { right = x; break }
+                x -= 1
+            }
+        }
+        return CGFloat(right + 1)
+    }
+
     /// Views the display entered (their frame meets the dirty area) and views whose
     /// `draw(_:)` it ran, since launch: the frame trace and tests read them per tree walk
     /// (ADR-0054).
@@ -676,7 +744,18 @@ import CoreText
     @MainActor public init(frame frameRect: NSRect) {
         _frame = frameRect
         super.init()
+        NSView._liveCount += 1
+        NSView._createdCount &+= 1
     }
+    /// Live views (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _liveCount = 0
+    /// Views made since launch (cost tests diff it around an operation: `_liveCount` nets
+    /// creations against deinits and hides churn).
+    nonisolated(unsafe) public static var _createdCount = 0
+    /// What another module adds to the once-a-second live objects line (SwiftUI's node
+    /// count), as "N view nodes, ".
+    nonisolated(unsafe) public static var _liveTraceExtra: (() -> String)?
+    deinit { NSView._liveCount -= 1 }
     /// - SeeAlso: https://developer.apple.com/documentation/appkit/nsview/acceptsfirstmouse(for:)
     @MainActor open func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     /// - SeeAlso: https://developer.apple.com/documentation/appkit/nsview/acceptstouchevents
@@ -2567,7 +2646,9 @@ import CoreText
 
 // MARK: - Core Animation delegate and host
 
-extension NSView: CALayerDelegate, CALayerHost {
+extension NSView: CALayerDelegate, CALayerHost, _CALayerContentHinting {
+    public var _layerDrawsNoContent: Bool { _drawsNoLayerContent }
+
     /// The backing layer asks the view to draw; `ctx` is in the view's bounds space.
     public func draw(_ layer: CALayer, in ctx: CGContext) {
         guard layer === _layer, !_layerIsHosted else { return }
@@ -2579,13 +2660,17 @@ extension NSView: CALayerDelegate, CALayerHost {
         viewWillDraw()
         let b = bounds
         if wantsDefaultClipping { ctx.clip(to: b) }
-        _dirtyRect = b
+        // The dirty rect is what the context lets through, as AppKit's: a host rasterising
+        // only the visible part of a tall document hands that part, not the whole.
+        let clipBox = ctx.boundingBoxOfClipPath.intersection(b)
+        let dirty = clipBox.isNull || clipBox.isEmpty || clipBox.width > 1e9 ? b : clipBox
+        _dirtyRect = dirty
         NSView._drawObserver?(self)
         // A layer-backed view is entered through its layer, not `_displayHierarchy`: count it
         // entered too, so a walk never reports more views drawn than entered.
         NSView._paintViewsVisited &+= 1
         NSView._paintViewsDrawn &+= 1
-        if wantsUpdateLayer { updateLayer() } else { draw(b) }
+        if wantsUpdateLayer { updateLayer() } else { draw(dirty) }
         _dirtyRect = nil
         NSAppearance.current = previousAppearance
         NSGraphicsContext.current = previous

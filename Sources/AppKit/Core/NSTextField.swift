@@ -175,6 +175,21 @@ import CoreText
         _beginEditing(with: event)
     }
 
+    /// `APPKITWIN_TRACE_VIEWS`: the value, its font, what the cell measures for it, the rect
+    /// it is drawn in, and the ink the same drawing leaves offscreen.
+    @MainActor open override var _traceDetails: String {
+        guard let cell = _cell as? NSTextFieldCell else { return "" }
+        let font = cell._effectiveFont
+        let measured = cell._measure(maxWidth: nil)
+        let rect = cell._textRect(forBounds: bounds)
+        let text = stringValue
+        let attributes = cell._attributes
+        let ink = NSView._inkWidth(width: measured.width + 40, height: measured.height + 8) {
+            (text as NSString).draw(at: NSPoint(x: 0, y: 4), withAttributes: attributes)
+        }
+        return "text '\(text)' font \(font.fontName) \(font.pointSize) measured \(measured.width)x\(measured.height) textRect \(rect.width) ink \(ink.map { "\($0)" } ?? "n/a")"
+    }
+
     @MainActor open override func draw(_ dirtyRect: NSRect) {
         _cell?.draw(withFrame: _cellFrame, in: self)
     }

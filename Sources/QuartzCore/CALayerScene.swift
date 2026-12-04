@@ -9,6 +9,14 @@ import Foundation
 import CoreGraphics
 #endif
 
+/// A layer delegate that can say its layer has nothing of its own to draw (a view that
+/// only holds subviews). Such a layer gets no raster surface in a native host: on Windows
+/// every content node owns a DirectComposition surface of its pixel size, and a window
+/// full of transparent container views would own a window-sized surface each.
+public protocol _CALayerContentHinting: AnyObject {
+    @MainActor var _layerDrawsNoContent: Bool { get }
+}
+
 /// Drawable content of a scene node. `draw` receives a context whose space is points with
 /// a bottom-left origin and `size` extent (the same convention as window drawing); the
 /// node's pixels are `size` times the scene scale.
@@ -101,8 +109,36 @@ extension CALayer {
         var scene = _CALayerScene()
         scene.scale = scale
         scene.contentSize = parentBounds.size
-        _appendNodes(to: &scene, parent: nil, parentFlipped: parentFlipped, parentBounds: parentBounds, time: CARuntime.now(), frame: frame)
+        _appendNodes(to: &scene, parent: nil, parentFlipped: parentFlipped, parentBounds: parentBounds, time: CARuntime.now(), frame: frame,
+                     parentClip: CGRect(origin: .zero, size: parentBounds.size))
         return scene
+    }
+
+    /// The part of a content layer to rasterise when an ancestor's clip shows far less of it
+    /// than its bounds (a list's document view, tens of thousands of points tall): the clip
+    /// rect grown by half its size each way, kept from one commit to the next while it
+    /// still covers the clip, so a scroll of a few rows redraws nothing and a large one
+    /// redraws once. Nil means the whole layer is rasterised as usual; an empty rect means
+    /// nothing of it shows (then no surface at all). All rects are local y-down.
+    @MainActor
+    func _partialRasterRect(localBounds: CGRect, clip: CGRect?, flipped: Bool) -> CGRect? {
+        guard let clip, !localBounds.isEmpty else { _partialRaster = nil; return nil }
+        let visible = clip.intersection(localBounds)
+        let slack = CGRect(x: clip.minX - clip.width / 2, y: clip.minY - clip.height / 2, width: clip.width * 2, height: clip.height * 2)
+        if slack.contains(localBounds) { _partialRaster = nil; return nil }          // small enough: whole
+        if visible.isNull || visible.isEmpty {
+            // Entirely beyond the slack: no raster. Within it (a row just outside the band)
+            // keep whatever is rastered, or the whole layer when it is small.
+            if slack.intersects(localBounds) { return _partialRaster?.rect ?? (localBounds.width * localBounds.height <= 4 * slack.width * slack.height ? nil : .zero) }
+            _partialRaster = nil
+            return .zero
+        }
+        if let kept = _partialRaster, kept.rect.contains(visible), kept.rect.intersection(localBounds) == kept.rect { return kept.rect }
+        var r = slack.intersection(localBounds).integral
+        // Whole points keep the surface on the pixel grid at integral scales.
+        r = CGRect(x: r.minX.rounded(.down), y: r.minY.rounded(.down), width: r.width.rounded(.up), height: r.height.rounded(.up)).intersection(localBounds)
+        _partialRaster = (r, (_partialRaster?.serial ?? 0) &+ 1)
+        return r
     }
 
     /// A node id per layer instance and part. Not the layer's address: a native compositor
@@ -199,7 +235,7 @@ extension CALayer {
 
     @MainActor
     private func _appendNodes(to scene: inout _CALayerScene, parent: Int?, parentFlipped: Bool, parentBounds: CGRect, time: CFTimeInterval, frame: Int,
-                              parentSublayerTransform: CATransform3D = CATransform3DIdentity, parentAnchor: CGPoint = .zero) {
+                              parentSublayerTransform: CATransform3D = CATransform3DIdentity, parentAnchor: CGPoint = .zero, parentClip: CGRect? = nil) {
         hasPresentation = true
         let p = animations.isEmpty ? self : _presentation(at: time)
         guard !p._isHidden, p._opacity > 0 else { return }
@@ -242,26 +278,59 @@ extension CALayer {
             return
         }
 
-        let hasOwnContent = p._backgroundColor != nil || _contents != nil || delegate != nil || !(type(of: self) == CALayer.self || self is CATransformLayer)
+        // A delegate that only holds sublayers (a container view) draws nothing: no surface.
+        let delegateDraws = delegate != nil && (delegate as? _CALayerContentHinting)?._layerDrawsNoContent != true
+        let hasOwnContent = p._backgroundColor != nil || _contents != nil || delegateDraws || !(type(of: self) == CALayer.self || self is CATransformLayer)
+        // What of this node an ancestor's clip lets through, in local y-down space: nil when
+        // unbounded or not axis-aligned (a rotation, a 3D placement).
+        let localBounds = CGRect(origin: .zero, size: p._bounds.size)
+        var clipLocal: CGRect? = nil
+        if let pc = parentClip, node.transform3D == nil, transform.b == 0, transform.c == 0, transform.a != 0, transform.d != 0 {
+            clipLocal = pc.applying(transform.inverted())
+        }
+        var partialContent: _CALayerSceneNode? = nil
         if let native = _nativeContent {
             node.nativeContent = native
         } else if hasOwnContent {
             let version = _rasterAnimates ? frame : _rasterVersion
-            node.content = _CALayerSceneContent(version: version) { [self] ctx in
-                _enterBoundsSpace(ctx, p: p)
-                _drawOwnContent(into: ctx, presentation: p)
+            if let raster = _partialRasterRect(localBounds: localBounds, clip: clipLocal, flipped: p._isGeometryFlipped) {
+                // Far larger than what shows of it (a scroll view's document): only the part
+                // around the visible rect is rasterised, as a child placed at that offset.
+                if !raster.isEmpty {
+                    let b = p._bounds
+                    let r = raster
+                    let boundsRect = p._isGeometryFlipped
+                        ? CGRect(x: b.minX + r.minX, y: b.minY + r.minY, width: r.width, height: r.height)
+                        : CGRect(x: b.minX + r.minX, y: b.maxY - r.maxY, width: r.width, height: r.height)
+                    partialContent = _CALayerSceneNode(id: CALayer._nodeID(self, part: 2), parent: index, transform: CGAffineTransform(translationX: r.minX, y: r.minY),
+                                                       size: r.size, opacity: 1, clipsToBounds: false, cornerRadius: 0, maskedCorners: [],
+                                                       content: _CALayerSceneContent(version: version &* 1_000_003 &+ _partialRasterSerial) { [self] ctx in
+                                                           _enterBoundsSpace(ctx, p: p, rect: boundsRect)
+                                                           ctx.clip(to: boundsRect)
+                                                           _drawOwnContent(into: ctx, presentation: p)
+                                                       }, name: name.map { "\($0).visible" })
+                }
+            } else {
+                node.content = _CALayerSceneContent(version: version) { [self] ctx in
+                    _enterBoundsSpace(ctx, p: p)
+                    _drawOwnContent(into: ctx, presentation: p)
+                }
             }
         }
         scene.nodes.append(node)
+        if let partialContent { scene.nodes.append(partialContent) }
 
+        // What the children see of the ancestors' clips, in this node's local space.
+        var childClip = clipLocal
+        if p._masksToBounds { childClip = childClip.map { $0.intersection(localBounds) } ?? localBounds }
         let subs = p._sublayers.isEmpty ? _sublayers : p._sublayers
         for s in _orderedSublayers(subs, of: p) {
             s._appendNodes(to: &scene, parent: index, parentFlipped: p._isGeometryFlipped, parentBounds: p._bounds, time: time, frame: frame,
-                           parentSublayerTransform: p._sublayerTransform, parentAnchor: p._anchorPoint)
+                           parentSublayerTransform: p._sublayerTransform, parentAnchor: p._anchorPoint, parentClip: childClip)
         }
         for extra in CALayer._sceneExtraChildren?(self) ?? [] {
             extra._appendNodes(to: &scene, parent: index, parentFlipped: p._isGeometryFlipped, parentBounds: p._bounds, time: time, frame: frame,
-                               parentSublayerTransform: p._sublayerTransform, parentAnchor: p._anchorPoint)
+                               parentSublayerTransform: p._sublayerTransform, parentAnchor: p._anchorPoint, parentClip: childClip)
         }
 
         if p._borderWidth > 0, p._borderColor != nil {

@@ -80,7 +80,10 @@ struct CD2DTarget {
     // cannot draw the Liquid Glass frame made on a window's device (cd2d_glass.cpp).
     bool wic = false;
 };
-struct CD2DBrush { ID2D1SolidColorBrush *brush = nullptr; };
+struct CD2DBrush {
+    ID2D1Brush *brush = nullptr;                  // what the drawing calls take
+    ID2D1SolidColorBrush *solid = nullptr;        // the same object, when it is a solid colour
+};
 struct CD2DStrokeStyle { ID2D1StrokeStyle *style = nullptr; };
 struct CD2DPath {
     ID2D1PathGeometry *geometry = nullptr;
@@ -727,11 +730,36 @@ CD2DBrush *cd2d_brush_create(CD2DTarget *target, float r, float g, float b, floa
     if (FAILED(target->target->CreateSolidColorBrush(D2D1::ColorF(r, g, b, a), &br))) return nullptr;
     CD2DBrush *res = new CD2DBrush();
     res->brush = br;
+    res->solid = br;
+    return res;
+}
+
+CD2DBrush *cd2d_brush_create_linear_gradient(CD2DTarget *target, const float *stops, int count,
+                                             float x0, float y0, float x1, float y1, float opacity) {
+    StatScope stat(CD2D_STAT_BRUSH);
+    if (!target || !target->target || !stops || count < 1) return nullptr;
+    std::vector<D2D1_GRADIENT_STOP> gs((size_t)count);
+    for (int i = 0; i < count; i++) {
+        const float *s = stops + i * 5;
+        gs[(size_t)i].color = D2D1::ColorF(s[0], s[1], s[2], s[3]);
+        gs[(size_t)i].position = s[4];
+    }
+    ID2D1GradientStopCollection *coll = nullptr;
+    if (FAILED(target->target->CreateGradientStopCollection(gs.data(), (UINT32)count, D2D1_GAMMA_2_2,
+                                                            D2D1_EXTEND_MODE_CLAMP, &coll)) || !coll) return nullptr;
+    ID2D1LinearGradientBrush *lg = nullptr;
+    HRESULT hr = target->target->CreateLinearGradientBrush(
+        D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1)),
+        D2D1::BrushProperties(opacity), coll, &lg);
+    coll->Release();
+    if (FAILED(hr) || !lg) return nullptr;
+    CD2DBrush *res = new CD2DBrush();
+    res->brush = lg;
     return res;
 }
 
 void cd2d_brush_set_color(CD2DBrush *brush, float r, float g, float b, float a) {
-    if (brush && brush->brush) brush->brush->SetColor(D2D1::ColorF(r, g, b, a));
+    if (brush && brush->solid) brush->solid->SetColor(D2D1::ColorF(r, g, b, a));
 }
 
 void cd2d_brush_release(CD2DBrush *brush) {

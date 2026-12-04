@@ -87,9 +87,16 @@ public protocol NSHostingRoot: AnyObject {
     func handle(_ event: NSEvent) -> Bool
     /// The hit-tested responder for a point (host view coordinates), if the root manages its own.
     func responder(at point: NSPoint) -> NSResponder?
+    /// The host's window was shown or hidden (closed, ordered out, miniaturized), or the host
+    /// view left or joined a window. A root that drives frames (a display link for its
+    /// animations) stops them off screen and resumes them on return, as Core Animation does
+    /// for a layer tree (`CARuntime.resumeAnimations`): a closed window must not keep the
+    /// frame clock running.
+    func hostVisibilityDidChange(_ visible: Bool)
 }
 
 extension NSHostingRoot {
+    public func hostVisibilityDidChange(_ visible: Bool) {}
     public func environmentDidChange(_ environment: NSHostingEnvironment) {}
     public func draw(_ dirtyRect: NSRect, in context: NSGraphicsContext) {}
     public func handle(_ event: NSEvent) -> Bool { false }
@@ -182,7 +189,9 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
         env.displayScale = window?.backingScaleFactor ?? 1
         env.layoutDirection = userInterfaceLayoutDirection
         env.isKeyWindow = window?.isKeyWindow ?? false
-        env.controlActiveState = env.isKeyWindow ? .key : (window != nil ? .active : .inactive)
+        // The parent of a key popover or sheet keeps its key look (selections stay accented),
+        // as on macOS, where it stays main and draws active (ADR-0058 round 5).
+        env.controlActiveState = (window?._appearsActive ?? false) ? .key : (window != nil ? .active : .inactive)
         env.isDarkAppearance = effectiveAppearance.isDark      // the colour scheme the tree renders for
         _environment = env
         _root?.environmentDidChange(env)
@@ -219,13 +228,17 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
     open override func draw(_ dirtyRect: NSRect) {
         if let gc = NSGraphicsContext.current { _root?.draw(dirtyRect, in: gc) }
     }
+    /// The hosting view itself draws nothing (its root draws no-op; the leaves are backing
+    /// views): no layer content, so no window-sized surface on Windows. A subclass that
+    /// draws is content.
+    open override var _drawsNoLayerContent: Bool { type(of: self) == NSHostingView<Content>.self }
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         for o in _keyObservers { NotificationCenter.default.removeObserver(o) }
         _keyObservers = []
         if let w = window {
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow._activeAppearanceDidChangeNotification] {
                 _keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: w, queue: nil) { [weak self] _ in
                     MainActor.assumeIsolated { self?._refreshEnvironment() }
                 })
@@ -233,6 +246,12 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
         }
         _refreshEnvironment()
         needsLayout = true
+        _root?.hostVisibilityDidChange(window?.isVisible == true)
+    }
+
+    override func _windowVisibilityDidChange(_ visible: Bool) {
+        super._windowVisibilityDidChange(visible)
+        _root?.hostVisibilityDidChange(visible)
     }
 
     open override func viewDidChangeBackingProperties() {

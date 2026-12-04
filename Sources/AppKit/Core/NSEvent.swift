@@ -30,6 +30,9 @@ open class NSEvent: NSObject, NSCopying, NSCoding {
     private var _deltaX: CGFloat = 0, _deltaY: CGFloat = 0, _deltaZ: CGFloat = 0
     private var _scrollingDeltaX: CGFloat = 0, _scrollingDeltaY: CGFloat = 0
     private var _hasPreciseScrollingDeltas = false
+    /// A non-precise wheel event whose deltas count pages, not lines (Windows' "one screen
+    /// at a time" wheel setting, WHEEL_PAGESCROLL): a scroll view multiplies by its page.
+    internal var _scrollsByPage = false
     private var _characters: String? = nil
     private var _charactersIgnoringModifiers: String? = nil
     private var _isARepeat = false
@@ -91,8 +94,10 @@ open class NSEvent: NSObject, NSCopying, NSCoding {
     /// Backend helper: a scroll-wheel event.
     internal static func _scrollEvent(location: NSPoint, modifierFlags: NSEvent.ModifierFlags, timestamp: TimeInterval,
                                       windowNumber: Int, deltaX: CGFloat, deltaY: CGFloat, precise: Bool,
-                                      phase: NSEvent.Phase = [], momentumPhase: NSEvent.Phase = []) -> NSEvent {
+                                      phase: NSEvent.Phase = [], momentumPhase: NSEvent.Phase = [],
+                                      byPage: Bool = false) -> NSEvent {
         let e = NSEvent(type: .scrollWheel, location: location, modifierFlags: modifierFlags, timestamp: timestamp, windowNumber: windowNumber)
+        e._scrollsByPage = byPage && !precise
         e._deltaX = deltaX
         e._deltaY = deltaY
         e._scrollingDeltaX = deltaX

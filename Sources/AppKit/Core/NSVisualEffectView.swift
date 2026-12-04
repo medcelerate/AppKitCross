@@ -174,7 +174,7 @@ public enum _MaterialBackground {
     /// Draws the material as a translucent tint; the real blur comes from the window's
     /// backdrop (behind-window) or is approximated by the tint (within-window).
     open override func draw(_ dirtyRect: NSRect) {
-        let active = _state == .active || (_state == .followsWindowActiveState && (window?.isKeyWindow ?? true))
+        let active = _state == .active || (_state == .followsWindowActiveState && (window?._appearsActive ?? true))
         if _LiquidGlass.isEnabled, _blendingMode == .withinWindow, _maskImage == nil {
             // Liquid Glass: the material over the content beneath (ADR-0052). HUD and dark
             // materials keep their dark veil; a selection its colour.

@@ -161,29 +161,22 @@ final class _DecorationPrimitive: _Primitive {
     private func retargetAnimations(to new: Style) {
         guard let node else { return }
         node.transition = new.transition
-        let anim = node.effectiveAnimation
+        let anim = node.ownChangeAnimation
         func running(_ p: _Presentation.Property) -> Bool { node.runningAnimations.contains { $0.property == p } }
-        if new.opacity != style.opacity || running(.opacity) {
-            if let anim, new.opacity != style.opacity { node.animate(.opacity, from: [node.presentation.opacity], to: [new.opacity], with: anim) }
-            else if !running(.opacity) { node.presentation.opacity = new.opacity }
-        } else { node.presentation.opacity = new.opacity }
-        if new.offset != style.offset {
-            if let anim { node.animate(.offset, from: [node.presentation.offset.width, node.presentation.offset.height], to: [new.offset.width, new.offset.height], with: anim) }
-            else { node.presentation.offset = new.offset }
-        } else if !running(.offset) { node.presentation.offset = new.offset }
-        if new.scale != style.scale {
-            if let anim { node.animate(.scale, from: [node.presentation.scale.width, node.presentation.scale.height], to: [new.scale.width, new.scale.height], with: anim) }
-            else { node.presentation.scale = new.scale }
-        } else if !running(.scale) { node.presentation.scale = new.scale }
-        if new.rotation != style.rotation {
-            if let anim { node.animate(.rotation, from: [node.presentation.rotation], to: [CGFloat(new.rotation.radians)], with: anim) }
-            else { node.presentation.rotation = CGFloat(new.rotation.radians) }
-        } else if !running(.rotation) { node.presentation.rotation = CGFloat(new.rotation.radians) }
+        /// A property that changed: animated under `anim`, else set at once, which also ends
+        /// an animation of it still running (a value set plainly lands, as on macOS).
+        func retarget(_ p: _Presentation.Property, changed: Bool, from: [CGFloat], to: [CGFloat], set: () -> Void) {
+            if changed {
+                if let anim { node.animate(p, from: from, to: to, with: anim) }
+                else { node.runningAnimations.removeAll { $0.property == p }; set() }
+            } else if !running(p) { set() }
+        }
+        retarget(.opacity, changed: new.opacity != style.opacity, from: [node.presentation.opacity], to: [new.opacity]) { node.presentation.opacity = new.opacity }
+        retarget(.offset, changed: new.offset != style.offset, from: [node.presentation.offset.width, node.presentation.offset.height], to: [new.offset.width, new.offset.height]) { node.presentation.offset = new.offset }
+        retarget(.scale, changed: new.scale != style.scale, from: [node.presentation.scale.width, node.presentation.scale.height], to: [new.scale.width, new.scale.height]) { node.presentation.scale = new.scale }
+        retarget(.rotation, changed: new.rotation != style.rotation, from: [node.presentation.rotation], to: [CGFloat(new.rotation.radians)]) { node.presentation.rotation = CGFloat(new.rotation.radians) }
         let angle3D = CGFloat(new.rotation3D?.angle.radians ?? 0)
-        if new.rotation3D?.angle != style.rotation3D?.angle {
-            if let anim { node.animate(.rotation3D, from: [node.presentation.rotation3D], to: [angle3D], with: anim) }
-            else { node.presentation.rotation3D = angle3D }
-        } else if !running(.rotation3D) { node.presentation.rotation3D = angle3D }
+        retarget(.rotation3D, changed: new.rotation3D?.angle != style.rotation3D?.angle, from: [node.presentation.rotation3D], to: [angle3D]) { node.presentation.rotation3D = angle3D }
     }
 
     /// Applies the node's presentation (animated values and transition state) to the view.
@@ -201,7 +194,7 @@ final class _DecorationPrimitive: _Primitive {
         case .bottom: edgeOffset.height = size.height
         case nil: break
         }
-        let opacity = p.opacity * (spec.opacity + (1 - spec.opacity) * t)
+        let opacity = p.opacity * (spec.opacity + (1 - spec.opacity) * t) * node.inheritedTransitionAlpha
         let scale = CGSize(width: p.scale.width * (spec.scale + (1 - spec.scale) * t), height: p.scale.height * (spec.scale + (1 - spec.scale) * t))
         let offset = CGSize(width: p.offset.width + (spec.offset.width + edgeOffset.width) * (1 - t), height: p.offset.height + (spec.offset.height + edgeOffset.height) * (1 - t))
         let anchor = t < 1 && spec.scale != 1 ? spec.scaleAnchor : style.anchor

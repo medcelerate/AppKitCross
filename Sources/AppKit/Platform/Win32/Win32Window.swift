@@ -21,6 +21,21 @@ final class Win32Window: PlatformWindow {
     /// A Ctrl+wheel magnify in progress (ends when no notch arrives for a while).
     private var wheelGesturePoint = NSPoint.zero
     private var wheelGestureActive = false
+    /// The user's wheel settings (Settings > Bluetooth & devices > Mouse): lines per vertical
+    /// notch (SPI_GETWHEELSCROLLLINES, default 3; WHEEL_PAGESCROLL means a page) and
+    /// characters per horizontal notch (SPI_GETWHEELSCROLLCHARS, default 3). Read once per
+    /// process and again on WM_SETTINGCHANGE. Literal values rather than the WinSDK macros;
+    /// WHEEL_PAGESCROLL (`(UINT_MAX)`, which the Clang importer may not carry over) is
+    /// `Win32WindowPolicy.wheelPageScroll`.
+    private static let spiGetWheelScrollLines: UINT = 0x0068
+    private static let spiGetWheelScrollChars: UINT = 0x006C
+    private static var wheelScrollLines: UINT = Win32Window.readWheelSetting(spiGetWheelScrollLines)
+    private static var wheelScrollChars: UINT = Win32Window.readWheelSetting(spiGetWheelScrollChars)
+    private static func readWheelSetting(_ action: UINT) -> UINT {
+        var value: UINT = 3
+        if SystemParametersInfoW(action, 0, &value, 0) { return value }
+        return 3
+    }
     private weak var owner: PlatformWindowOwner?
     private(set) var hwnd: HWND?
     private var renderTarget: OpaquePointer?        // CD2DTarget*
@@ -311,7 +326,9 @@ final class Win32Window: PlatformWindow {
         }
         setDwmAttribute(Win32Window.dwmwaSystemBackdropType, backdrop)
         setDwmAttribute(Win32Window.dwmwaUseImmersiveDarkMode, Win32Window.systemAppThemeIsDark() ? 1 : 0)
-        setDwmAttribute(Win32Window.dwmwaWindowCornerPreference, _chrome.roundedCorners ? Win32Window.dwmwcpRound : Win32Window.dwmwcpDoNotRound)
+        // Rounded corners come with the system shadow and border on Windows 11, so a
+        // window without a shadow keeps square corners (Win32WindowPolicy.roundsCorners).
+        setDwmAttribute(Win32Window.dwmwaWindowCornerPreference, Win32WindowPolicy.roundsCorners(chrome: _chrome) ? Win32Window.dwmwcpRound : Win32Window.dwmwcpDoNotRound)
         // No shadow: disabling non-client rendering is the closest DWM offers.
         setDwmAttribute(Win32Window.dwmwaNCRenderingPolicy, _chrome.hasShadow ? Win32Window.dwmncrpUseWindowStyle : Win32Window.dwmncrpDisabled)
         // hidesTitle / transparentTitleBar only have a visible effect together with
@@ -571,6 +588,20 @@ final class Win32Window: PlatformWindow {
     /// `Win32WindowPolicy.showCommand`).
     func show() {
         guard let hwnd else { return }
+        // A window shown before its first frame is presented is composed by DWM for a frame
+        // with nothing of ours in it: on a shadow-framed (WS_THICKFRAME) pop-up the frame's
+        // default fill, a white rectangle the size of the menu, flashed before the menu
+        // appeared. The first frame is drawn and presented while the window is still hidden,
+        // so what DWM shows first is the menu.
+        if !IsWindowVisible(hwnd), owner != nil {
+            var client = RECT()
+            GetClientRect(hwnd, &client)
+            if client.right > client.left, client.bottom > client.top {
+                if NSView._traceInvalidation { NSView._trace("win32 window '\(_title)' presents its first frame before it is shown") }
+                paint(pixels: client)
+                ValidateRect(hwnd, nil)
+            }
+        }
         ShowWindow(hwnd, Win32WindowPolicy.showCommand)
         // SW_SHOWNA leaves an already visible window where it is in the z-order.
         SetWindowPos(hwnd, nil /* HWND_TOP */, 0, 0, 0, 0, UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
@@ -778,13 +809,21 @@ final class Win32Window: PlatformWindow {
         fputs("[dxgi-debug] live DXGI/D3D objects \(when): \(lines < 0 ? "debug layer unavailable" : "\(lines)")\n", stderr)
     }
 
+    /// WM_PAINT: the update region Windows reports, between BeginPaint and EndPaint.
     private func paint() {
         guard let hwnd else { return }
-        let traceStart = Win32PaintStats.begin()
-        defer { Win32PaintStats.end(traceStart, window: owner) }
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
+        paint(pixels: ps.rcPaint)
+    }
+
+    /// Draws and presents the client pixels in `rcPaint` (top-down device pixels).
+    private func paint(pixels rcPaint: RECT) {
+        let traceStart = Win32PaintStats.begin()
+        defer { Win32PaintStats.end(traceStart, window: owner) }
+        var ps = PAINTSTRUCT()
+        ps.rcPaint = rcPaint
         guard let rt = ensureRenderTarget(), let factory = backend.d2dFactory else { return }
         // A hosted scene whose visual tree went with a discarded target is rebuilt on the
         // new one (device loss, a chrome change) before the frame it sits on is drawn.
@@ -862,6 +901,20 @@ final class Win32Window: PlatformWindow {
     private var hostedScene: PlatformLayerScene?
     /// What each content node's surface holds: redrawn when any of these change.
     private var surfaceRasters: [Int: (version: Int, width: Int, height: Int, scale: CGFloat)] = [:]
+    /// The placement each visual was last given: a node whose transform, opacity and clip
+    /// are unchanged costs no DirectComposition calls on a commit (a meter tick re-committed
+    /// every node of the window before, hundreds of property sets a frame).
+    private struct AppliedVisual: Equatable {
+        var transform: [Float]          // 6 affine entries, or 16 rows for a 3D placement
+        var is3D: Bool
+        var opacity: Float
+        var clip: [Float]               // empty when not clipping, else 4 edges and 4 radii
+    }
+    private var appliedVisuals: [Int: AppliedVisual] = [:]
+    /// Surface statistics for `APPKITWIN_TRACE_FRAMES`: printed when surfaces come or go and
+    /// at most once a second otherwise.
+    private var lastSurfaceTrace: Double = 0
+    private var lastSurfaceTraceCount = -1
     /// A surface could not be drawn in the last scene update (retried on a later pass).
     private var surfaceDrawFailed = false
     private var surfaceRetries = 0
@@ -946,6 +999,7 @@ final class Win32Window: PlatformWindow {
         compositionTree = nil
         surfaceRasters.removeAll()
         nativeContents.removeAll()
+        appliedVisuals.removeAll()
     }
 
     /// Mirrors the scene into the visual tree on `rt`: one visual per node, placed by its
@@ -958,7 +1012,9 @@ final class Win32Window: PlatformWindow {
             compositionTree = cd2d_comp_tree_create(rt)
             surfaceRasters.removeAll()
             nativeContents.removeAll()
+            appliedVisuals.removeAll()
         }
+        var surfacesDrawn = 0, surfacesCreated = 0, visualsTouched = 0
         guard let tree = compositionTree else { return false }
         surfaceDrawFailed = false
         let s = scale
@@ -980,35 +1036,50 @@ final class Win32Window: PlatformWindow {
             if NSView._traceInvalidation, Win32Window.traceScene {
                 NSView._trace("win32 scene node \(node.id) parent \(node.parent.map { String(scene.nodes[$0].id) } ?? "root") size \(Int(node.size.width))x\(Int(node.size.height)) at \(Int(t.tx)),\(Int(t.ty)) d \(t.d) 3d \(node.transform3D != nil) clip \(node.clipsToBounds) opacity \(node.opacity) content \(node.content != nil) native \(node.nativeContent != nil) \(node.name ?? "")")
             }
+            var wanted = AppliedVisual(transform: [], is3D: false, opacity: node.opacity, clip: [])
             if let m = node.transform3D {
                 // The whole placement goes through the 3D effect; the 2D transform stays identity.
                 // Points → pixels: x,y rows/columns scale by s, z stays in points (x' = x*m11 + ... ;
                 // entries feeding x,y from z/w scale up, entries feeding z/w from x,y scale down).
-                cd2d_comp_tree_set_transform(tree, id, 1, 0, 0, 1, 0, 0)
                 let f = Float(s)
-                var rows: [Float] = [
+                wanted.is3D = true
+                wanted.transform = [
                     Float(m.m11), Float(m.m12), Float(m.m13) / f, Float(m.m14) / f,
                     Float(m.m21), Float(m.m22), Float(m.m23) / f, Float(m.m24) / f,
                     Float(m.m31) * f, Float(m.m32) * f, Float(m.m33), Float(m.m34),
                     Float(m.m41) * f, Float(m.m42) * f, Float(m.m43), Float(m.m44),
                 ]
-                cd2d_comp_tree_set_transform3d(tree, id, &rows)
             } else {
                 let offset = snapped[index] ?? CGPoint(x: t.tx * s, y: t.ty * s)
-                cd2d_comp_tree_set_transform(tree, id, Float(t.a), Float(t.b), Float(t.c), Float(t.d), Float(offset.x), Float(offset.y))
-                cd2d_comp_tree_set_transform3d(tree, id, nil)
+                wanted.transform = [Float(t.a), Float(t.b), Float(t.c), Float(t.d), Float(offset.x), Float(offset.y)]
             }
-            cd2d_comp_tree_set_opacity(tree, id, node.opacity)
             if node.clipsToBounds {
                 let w = node.size.width * s, h = node.size.height * s
                 let r = min(node.cornerRadius * s, w / 2, h / 2)
                 func radius(_ corner: CACornerMask) -> Float { node.maskedCorners.contains(corner) ? Float(r) : 0 }
-                cd2d_comp_tree_set_clip(tree, id, true, 0, 0, Float(w), Float(h),
-                                        radius(.layerMinXMinYCorner), radius(.layerMaxXMinYCorner),
-                                        radius(.layerMinXMaxYCorner), radius(.layerMaxXMaxYCorner))
-            } else {
-                cd2d_comp_tree_set_clip(tree, id, false, 0, 0, 0, 0, 0, 0, 0, 0)
+                wanted.clip = [0, 0, Float(w), Float(h), radius(.layerMinXMinYCorner), radius(.layerMaxXMinYCorner),
+                               radius(.layerMinXMaxYCorner), radius(.layerMaxXMaxYCorner)]
             }
+            let applied = appliedVisuals[node.id]
+            if applied?.transform != wanted.transform || applied?.is3D != wanted.is3D {
+                visualsTouched += 1
+                if wanted.is3D {
+                    cd2d_comp_tree_set_transform(tree, id, 1, 0, 0, 1, 0, 0)
+                    var rows = wanted.transform
+                    cd2d_comp_tree_set_transform3d(tree, id, &rows)
+                } else {
+                    let m = wanted.transform
+                    cd2d_comp_tree_set_transform(tree, id, m[0], m[1], m[2], m[3], m[4], m[5])
+                    if applied?.is3D != false { cd2d_comp_tree_set_transform3d(tree, id, nil) }
+                }
+            }
+            if applied?.opacity != wanted.opacity { cd2d_comp_tree_set_opacity(tree, id, wanted.opacity) }
+            if applied?.clip != wanted.clip {
+                let c = wanted.clip
+                if c.isEmpty { cd2d_comp_tree_set_clip(tree, id, false, 0, 0, 0, 0, 0, 0, 0, 0) }
+                else { cd2d_comp_tree_set_clip(tree, id, true, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]) }
+            }
+            appliedVisuals[node.id] = wanted
             if let native = node.nativeContent {
                 // A swap chain presented by its owner (MTKView): the visual shows it directly,
                 // sized by the chain itself, so only a changed chain touches the visual.
@@ -1046,6 +1117,8 @@ final class Win32Window: PlatformWindow {
                 content.draw(ctx)
             }
             cd2d_comp_tree_surface_end_draw(tree, id)
+            surfacesDrawn += 1
+            if surfaceRasters[node.id] == nil || surfaceRasters[node.id]!.width != width || surfaceRasters[node.id]!.height != height { surfacesCreated += 1 }
             surfaceRasters[node.id] = (content.version, width, height, s)
             if NSView._traceInvalidation, Win32Window.traceScene {
                 var surfacePtr: UnsafeMutableRawPointer? = nil
@@ -1064,6 +1137,26 @@ final class Win32Window: PlatformWindow {
         }
         surfaceRasters = surfaceRasters.filter { live.contains($0.key) }
         nativeContents = nativeContents.filter { live.contains($0.key) }
+        appliedVisuals = appliedVisuals.filter { live.contains($0.key) }
+        if NSView._traceFrames {
+            // What the visual tree holds: the surfaces are the window's GPU memory, one per
+            // content node at its pixel size, so a count or a total that grows with the
+            // document names the holder.
+            let now = NSView._traceClock()
+            if surfacesCreated > 0 || surfaceRasters.count != lastSurfaceTraceCount || now - lastSurfaceTrace > 1000 {
+                lastSurfaceTrace = now
+                lastSurfaceTraceCount = surfaceRasters.count
+                var bytes = 0
+                var largest: (Int, Int, Int) = (0, 0, 0)
+                for (id, r) in surfaceRasters {
+                    let b = r.width * r.height * 4
+                    bytes += b
+                    if b > largest.0 { largest = (b, r.width, r.height); _ = id }
+                }
+                let largestName = scene.nodes.first { n in surfaceRasters[n.id].map { $0.width * $0.height * 4 == largest.0 } ?? false }?.name ?? ""
+                NSView._trace(String(format: "win32 scene '%@': %d nodes, %d visuals placed, %d surfaces %.1f MB (largest %dx%d px %@), drew %d, created %d", title, scene.nodes.count, visualsTouched, surfaceRasters.count, Double(bytes) / 1_048_576, largest.1, largest.2, largestName, surfacesDrawn, surfacesCreated))
+            }
+        }
         return true
     }
 
@@ -1363,6 +1456,13 @@ final class Win32Window: PlatformWindow {
         return true
     }
 
+    /// The owner of a top-level window (`GW_OWNER`) as handle bits, 0 for none: the
+    /// owned-window frame policy walks owners with it.
+    private static func ownerHandle(_ window: Int) -> Int {
+        guard let h = HWND(bitPattern: window), let o = GetWindow(h, UINT(GW_OWNER)) else { return 0 }
+        return Int(bitPattern: o)
+    }
+
     // MARK: Window procedure
 
     fileprivate func handle(_ msg: UINT, _ wParam: WPARAM, _ lParam: LPARAM) -> LRESULT? {
@@ -1607,12 +1707,32 @@ final class Win32Window: PlatformWindow {
             guard drawsMenuBarItself else { return nil }
             return Win32DarkMenu.drawMenuBarItem(lParam, theme: Win32WindowPolicy.darkMenuBarTheme)
         case WM_NCPAINT, WM_NCACTIVATE:
-            // DefWindowProc paints the frame; the dark bar's underline goes over it.
-            guard let hwnd, drawsMenuBarItself else { return nil }
-            let result = DefWindowProcW(hwnd, msg, wParam, lParam)
-            Win32DarkMenu.paintUnderline(hwnd, theme: Win32WindowPolicy.darkMenuBarTheme)
+            // DefWindowProc paints the frame; the dark bar's underline goes over it. Losing
+            // the activation to a window it owns (its popover, its sheet), the window keeps
+            // its active frame, as the parent of a key popover does on macOS (ADR-0058 round 5).
+            guard let hwnd else { return nil }
+            let keepsActive = Int32(msg) == WM_NCACTIVATE && wParam == 0
+                && Win32WindowPolicy.nonClientActive(false, window: Int(bitPattern: hwnd), otherWindow: Int(lParam), ownerOf: Win32Window.ownerHandle)
+            guard drawsMenuBarItself || keepsActive else { return nil }
+            let result = DefWindowProcW(hwnd, msg, keepsActive ? 1 : wParam, lParam)
+            if drawsMenuBarItself { Win32DarkMenu.paintUnderline(hwnd, theme: Win32WindowPolicy.darkMenuBarTheme) }
             return result
+        case WM_ACTIVATE:
+            // An owned window (a popover, a sheet) activated: its owners draw their frames
+            // active; deactivated in favour of a window outside the family, inactive again.
+            // DefWindowProc still runs (it sets the focus).
+            guard let hwnd else { return nil }
+            let updates = Win32WindowPolicy.ownerFrameUpdates(window: Int(bitPattern: hwnd), activated: Win32WindowPolicy.activates(wParam: UInt(wParam)),
+                                                              newlyActive: Int(lParam), ownerOf: Win32Window.ownerHandle)
+            for u in updates {
+                if let o = HWND(bitPattern: u.owner) { _ = SendMessageW(o, UINT(WM_NCACTIVATE), u.active ? 1 : 0, 0) }
+            }
+            return nil
         case WM_SETTINGCHANGE:
+            // The wheel settings may have changed (wParam is then SPI_SETWHEELSCROLLLINES or
+            // SPI_SETWHEELSCROLLCHARS); re-reading both is cheap, so any change refreshes them.
+            Win32Window.wheelScrollLines = Win32Window.readWheelSetting(Win32Window.spiGetWheelScrollLines)
+            Win32Window.wheelScrollChars = Win32Window.readWheelSetting(Win32Window.spiGetWheelScrollChars)
             // "ImmersiveColorSet": the app theme flipped. The caption's dark-mode attribute,
             // the menu themes and the owner-drawn bar follow at once.
             let dark = Win32Window.systemAppThemeIsDark()
@@ -1729,8 +1849,12 @@ final class Win32Window: PlatformWindow {
             }
             // Shift+wheel on a mouse is a horizontal scroll, as AppKit reports it (up: left).
             let sideways = horizontal || flags.contains(.shift)
+            // The user's lines (characters sideways) per notch; WHEEL_PAGESCROLL: a page.
+            let (lines, byPage) = Win32WindowPolicy.wheelScroll(wheelDelta: Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF),
+                                                                linesPerNotch: horizontal ? Win32Window.wheelScrollChars : Win32Window.wheelScrollLines)
             let e = NSEvent._scrollEvent(location: contentPoint(x: pt.x, y: pt.y), modifierFlags: flags, timestamp: timestamp(),
-                                         windowNumber: windowNumber(), deltaX: sideways ? (horizontal ? -delta : delta) : 0, deltaY: sideways ? 0 : delta, precise: false)
+                                         windowNumber: windowNumber(), deltaX: sideways ? (horizontal ? -lines : lines) : 0, deltaY: sideways ? 0 : lines,
+                                         precise: false, byPage: byPage)
             owner?.platformWindowDispatch(e)
             return 0
         case WM_GESTURE:

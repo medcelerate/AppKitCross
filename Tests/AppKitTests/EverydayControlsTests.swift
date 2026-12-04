@@ -1198,9 +1198,22 @@ final class SwiftUIEverydayControlsTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(labels, ["Working"])
             h.rootView = Progress(value: nil)
             h.layoutSubtreeIfNeeded()
+            // Automatic style with no value is a spinner on macOS (the label beneath it), not
+            // an indeterminate bar.
             XCTAssertEqual(bar?.isIndeterminate, true, "no value: indeterminate, in place")
+            XCTAssertEqual(bar?.style, .spinning)
             XCTAssertEqual(bar?._isAnimating, true)
             w.close()
+            // A labelled indeterminate progress view centres the spinner over its label.
+            let (w2, h2) = host(ProgressView("Reading the session…").frame(maxWidth: .infinity, maxHeight: .infinity))
+            let spinner2 = try! XCTUnwrap(allViews(h2).compactMap { $0 as? NSProgressIndicator }.first)
+            let label2 = try! XCTUnwrap(allViews(h2).compactMap { $0 as? _TextView }.first)
+            XCTAssertEqual(spinner2.style, .spinning)
+            XCTAssertLessThan(spinner2.frame.width, 60, "a spinner, not a bar across the window")
+            XCTAssertEqual(spinner2.frame.midX, 160, accuracy: 2, "centred")
+            XCTAssertEqual(label2.frame.midX, 160, accuracy: 2)
+            XCTAssertGreaterThan(h2.convert(label2.bounds, from: label2).minY, h2.convert(spinner2.bounds, from: spinner2).maxY - 1, "the label sits beneath the spinner")
+            w2.close()
         }
     }
 

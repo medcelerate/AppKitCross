@@ -148,7 +148,10 @@ final class _ListView: NSView, NSSelectorHandling {
     var sidebar = false
     /// The window became or stopped being key (the selection's emphasis follows it).
     var onKeyChange: (() -> Void)?
+    /// The enclosing clip view scrolled (rows not yet realized may have come into range).
+    var onScroll: (() -> Void)?
     private var keyObservers: [NSObjectProtocol] = []
+    private var scrollObserver: NSObjectProtocol?
     var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
     var onArrow: ((Int, Bool) -> Void)?       // delta, extend
     var onSelectAll: (() -> Void)?
@@ -161,7 +164,9 @@ final class _ListView: NSView, NSSelectorHandling {
     private(set) var dropGap: Int?
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { onClick != nil }
+    /// Focusable like SwiftUI's list (an NSTableView) whether or not it has a selection: a
+    /// click gives it the keys, so Page Up/Down, Home and End scroll a selection-less log.
+    override var acceptsFirstResponder: Bool { true }
     /// The rows' separators and selection repaint where rows moved (`place` marks them);
     /// a list growing by a row does not repaint every row.
     override var layerContentsRedrawPolicy: NSView.LayerContentsRedrawPolicy {
@@ -213,8 +218,18 @@ final class _ListView: NSView, NSSelectorHandling {
             }
         }
         NSColor.separatorColor.setFill()
-        for (i, f) in rowFrames.enumerated().dropLast() where !sidebar && (!selectedRows.contains(i) || !selectedRows.contains(i + 1)) && !supplementaryRows.contains(i) && !supplementaryRows.contains(i + 1) && !hiddenSeparatorsBelow.contains(i) && !hiddenSeparatorsAbove.contains(i + 1) {
-            NSBezierPath.fill(NSRect(x: f.minX, y: f.maxY, width: f.width, height: 1))
+        // Only the separators in the dirty rect (rows are in y order): a paint of the line
+        // just appended to a 2,000-line transcript filled 2,000 clipped-away separators
+        // (ADR-0058 round 8: each frame of the new row's fade cost O(lines)).
+        var lo = 0, hi = rowFrames.count
+        while lo < hi { let mid = (lo + hi) / 2; if rowFrames[mid].maxY + 1 < dirtyRect.minY { lo = mid + 1 } else { hi = mid } }
+        var i = lo
+        while i < rowFrames.count - 1, rowFrames[i].maxY <= dirtyRect.maxY {
+            let f = rowFrames[i]
+            if !sidebar && (!selectedRows.contains(i) || !selectedRows.contains(i + 1)) && !supplementaryRows.contains(i) && !supplementaryRows.contains(i + 1) && !hiddenSeparatorsBelow.contains(i) && !hiddenSeparatorsAbove.contains(i + 1) {
+                NSBezierPath.fill(NSRect(x: f.minX, y: f.maxY, width: f.width, height: 1))
+            }
+            i += 1
         }
         if let g = dropGap, !rowFrames.isEmpty {
             let y = g < rowFrames.count ? rowFrames[g].minY : rowFrames[rowFrames.count - 1].maxY
@@ -245,8 +260,17 @@ final class _ListView: NSView, NSSelectorHandling {
     /// The sidebar selection of a row: inset 10 points from the column's sides, as macOS's.
     static func sidebarSelectionRect(_ row: CGRect) -> CGRect { row.insetBy(dx: 10, dy: 0) }
 
+    /// Listens to the enclosing clip view (the list sits in the scroll primitive's document
+    /// container, not in the clip view itself).
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let o = scrollObserver { NotificationCenter.default.removeObserver(o); scrollObserver = nil }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onScroll?() }
+            }
+        }
         for o in keyObservers { NotificationCenter.default.removeObserver(o) }
         keyObservers = []
         guard let window else { return }
@@ -274,8 +298,14 @@ final class _ListView: NSView, NSSelectorHandling {
             if onDelete?() != true { super.keyDown(with: event) }
         default:
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "a", let onSelectAll { onSelectAll() }
+            else if Self.isPagingKey(event) { interpretKeyEvents([event]) }   // pageDown: etc. up the chain to the scroll view
             else { super.keyDown(with: event) }
         }
+    }
+    /// Page Up/Down, Home and End (the function-key code points AppKit reports them as).
+    private static func isPagingKey(_ event: NSEvent) -> Bool {
+        guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
+        return (0xF729...0xF72D).contains(scalar.value) && scalar.value != 0xF72A
     }
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
@@ -293,7 +323,17 @@ final class _ListView: NSView, NSSelectorHandling {
 
 @MainActor
 final class _ListRowsPrimitive: _Primitive {
-    let view = _ListView(frame: .zero)
+    /// Made on first use: the primitive a re-run of the List's body makes only hands its
+    /// values to the attached one (`update(from:)`), and making its view eagerly made and
+    /// dropped a `_ListView` (and, in `_ScrollPrimitive`, a scroll view, clip view, scroller
+    /// and document) for every line a transcript appended (ADR-0058 round 8).
+    private(set) lazy var view: _ListView = {
+        let v = _ListView(frame: .zero)
+        v.sidebar = sidebar
+        v.onKeyChange = { [weak self] in self?.refreshHighlight() }
+        v.onScroll = { [weak self] in self?.scrolled() }
+        return v
+    }()
     var selection: _ListSelection?
     let rowInset: CGFloat
     let rowPadding: CGFloat
@@ -310,18 +350,196 @@ final class _ListRowsPrimitive: _Primitive {
     private var supplementary: Set<Int> = []
     private var anchor: Int?
 
+    // MARK: Lazy rows
+
+    /// Per row (by node, and by its `ForEach` element when that is a wrapper above it),
+    /// its frame in the document view's coordinates from the last placement, deferred rows
+    /// at their slot's height.
+    private var lastRowFrames: [ObjectIdentifier: CGRect] = [:]
+    /// Per row (by node) that has been realized, the height its slot took in the last
+    /// placement, separator included. A de-realized row keeps this measured height as its
+    /// slot, so the rows above a transcript's live edge never move: with the running
+    /// estimate applied to every deferred slot each pass, an appended line shifted the whole
+    /// document by a few points and the live rows animated over each other. A row never
+    /// realized has no entry and follows the estimate.
+    private var slotHeights: [ObjectIdentifier: CGFloat] = [:]
+    /// The height a row not yet realized is given: the mean of the realized rows.
+    private(set) var estimatedRowHeight: CGFloat = 24 { didSet { if estimatedRowHeight != oldValue { syncLineScroll() } } }
+    /// The line scroll this list last gave its scroll view (nil: none yet).
+    private var lineScrollSet: CGFloat?
+    /// A wheel line is a row, as AppKit's table-backed lists have it: NSTableView's `tile`
+    /// sets the enclosing scroll view's `verticalLineScroll` to the row pitch (row height
+    /// plus intercell spacing), so a notch moves rows, not 10 points. The pitch is the mean
+    /// measured slot (separator included; decorated `listRowInsets` rows too, which the
+    /// estimate leaves out), else the estimate. A line scroll the app set itself (not the
+    /// default 10, nor the value this list set last) is left alone.
+    private func syncLineScroll() {
+        guard let scrollView = view.enclosingScrollView else { return }
+        let measured = slotHeights.values
+        let pitch = measured.isEmpty ? estimatedRowHeight : (measured.reduce(0, +) / CGFloat(measured.count)).rounded()
+        guard pitch > 0 else { return }
+        let current = scrollView.verticalLineScroll
+        guard current == 10 || current == lineScrollSet else { return }
+        if current != pitch { scrollView.verticalLineScroll = pitch }
+        lineScrollSet = pitch
+    }
+    private func slotHeight(of row: _ViewNode) -> CGFloat { slotHeights[slotKey(of: row)] ?? estimatedRowHeight }
+    private func slotKey(of row: _ViewNode) -> ObjectIdentifier { ObjectIdentifier(elementNode(of: row)) }
+    /// The `ForEach` element a row belongs to: the node the list defers and realizes. A
+    /// realized element's row is the leaf under its wrappers (`.id`, row actions, a body
+    /// providing rows), a deferred element is the row itself; the slot is keyed by the
+    /// element so it survives the change. A row that is no ForEach element is its own key.
+    private func elementNode(of row: _ViewNode) -> _ViewNode {
+        var n = row
+        while let p = n.parent {
+            if p.primitive is _ForEachPrimitive { return n }
+            if let prim = p.primitive { if prim is _ListRowsPrimitive || !prim.isLayoutTransparent { return row } }
+            else if !(p.box.value is any _ListRowsProvider) { return row }
+            n = p
+        }
+        return row
+    }
+    private var hasDeferredRows = false
+    /// Rows deferred, then realized, since the primitive was made (tests).
+    private(set) var realizedCount = 0
+
+    /// Where rows are realized, in the document view's coordinates: the visible rows and
+    /// two screens (at least 1200 points) above and below them, so a scroll's first frames
+    /// have rows ready and a list of a few dozen rows is realized whole, as before.
+    /// Read once per pass by `refreshBand`: `visibleRect` converts through the view
+    /// hierarchy, and asking it for every row (twice per pass for 3,000 rows) was a quarter
+    /// of a second per wheel notch in a debug build (the PC round of ADR-0058).
+    private var band: ClosedRange<CGFloat> = 0...2000
+    /// The visible rows themselves, for the scroll hysteresis.
+    private var visibleBand: ClosedRange<CGFloat> = 0...800
+    /// Layout passes placed (tests count how many a scroll costs).
+    private(set) var layoutPasses = 0
+    /// The slot end a placement last disagreed with its height about (nil: they agreed).
+    private var lastHeightMismatch: CGFloat?
+    /// Where the slots ended in the last placement, the last separator included (the slot
+    /// check compares the list view's height with it).
+    private var lastSlotsEnd: CGFloat = 0
+    /// A row's measured height on the point grid, as SwiftUI lays text out: a transcript
+    /// row's text measured 20.037 on the PC, the rows' fractions summed into a document
+    /// 0.037 taller than its rows, and the clip view following the live edge sat at a
+    /// fractional origin for a pass, so every row drew a pixel high for a frame after each
+    /// landing (ADR-0058 round 9's 1 px jitter). Whole rows, whole slots, a whole document.
+    static func wholeHeight(_ h: CGFloat) -> CGFloat { h.isFinite ? (h - 0.001).rounded(.up) : h }
+    /// Rows realized, then de-realized again (tests).
+    private(set) var derealizedCount = 0
+    func refreshBand() {
+        let visible = view.visibleRect
+        let height = visible.height > 0 ? visible.height : 800
+        let top = visible.height > 0 ? visible.minY : 0
+        let margin = max(2 * height, 1200)
+        visibleBand = top...(top + height)
+        band = (top - margin)...(top + height + margin)
+    }
+    private func inBand(top: CGFloat, bottom: CGFloat) -> Bool {
+        bottom >= band.lowerBound && top <= band.upperBound
+    }
+    /// The `ForEach` asks, element by element in order: a row placed before is judged by its
+    /// frame, a new one by the running estimate `cursor` (its bottom edge is left there).
+    /// A deferred row is realized within the band; a realized row stays realized until it
+    /// is a whole margin beyond it (`keepRange`), and then gives its body up
+    /// (`_ViewNode.derealize`) before the `ForEach` defers it again. Before, a realized row
+    /// that scrolled out of the band was marked deferred with its subtree still attached:
+    /// every row ever realized kept its views, 200 KB each on the host and 2 MB on the PC.
+    func shouldRealize(_ node: _ViewNode, cursor: inout CGFloat) -> Bool {
+        let top: CGFloat, bottom: CGFloat
+        if let f = lastRowFrames[ObjectIdentifier(node)] { top = f.minY; bottom = f.maxY }
+        else { top = cursor; bottom = cursor + estimatedRowHeight }
+        cursor = bottom
+        if node.isDeferred { return inBand(top: top, bottom: bottom) }
+        let keep = keepRange
+        if bottom >= keep.lowerBound && top <= keep.upperBound { return true }
+        guard canDerealize(node) else { return true }
+        node.derealize()
+        highlighted.remove(ObjectIdentifier(node))
+        derealizedCount += 1
+        return false
+    }
+    /// Where realized rows stay realized: the band and a margin more on each side, so a
+    /// scroll back and forth over the band's edge realizes nothing twice.
+    private var keepRange: ClosedRange<CGFloat> {
+        let margin = band.upperBound - visibleBand.upperBound
+        return (band.lowerBound - margin)...(band.upperBound + margin)
+    }
+    /// Headers and footers, rows selected by a tag of their own (a deferred row's value is
+    /// its id) and the row holding the focus keep their bodies.
+    private func canDerealize(_ element: _ViewNode) -> Bool {
+        guard let id = element.box.id, !isSupplementary(element) else { return false }
+        if let tag = Self.tag(of: element), tag != id { return false }
+        if let focus = view.window?.firstResponder as? NSView {
+            var views: [NSView] = []
+            element.collectBackingViews(into: &views)
+            if views.contains(where: { focus === $0 || focus.isDescendant(of: $0) }) { return false }
+        }
+        return true
+    }
+    /// A deferred row's estimated frame in host coordinates (`scrollTo` on its id).
+    func estimatedFrame(of row: _ViewNode, listNode: _ViewNode) -> CGRect? {
+        guard let f = lastRowFrames[ObjectIdentifier(row)] else { return nil }
+        return f.offsetBy(dx: listNode.frame.minX, dy: listNode.frame.minY)
+    }
+    /// Realizes a deferred row when its slot `top..<top + estimate` is in the band; true when
+    /// the row has a body to measure.
+    private func realizeIfNeeded(_ row: _ViewNode, top: CGFloat) -> Bool {
+        guard row.isDeferred else { return true }
+        guard inBand(top: top, bottom: top + slotHeight(of: row)) else { return false }
+        row.realize()
+        realizedCount += 1
+        return true
+    }
+    /// A layout pass without a body re-run (a scroll): realized rows beyond `keepRange`
+    /// give their bodies up here; their slots keep their measured heights. Only a
+    /// `ForEach`'s elements (the rows the list defers in the first place): a sentinel row
+    /// with an id of its own stays, as `scrollTo` reads its real frame.
+    private func derealizeFarRows(_ rows: [_ViewNode]) {
+        let keep = keepRange
+        var count = 0
+        for r in rows where !r.isDeferred {
+            guard let f = lastRowFrames[ObjectIdentifier(r)], f.maxY < keep.lowerBound || f.minY > keep.upperBound else { continue }
+            let element = elementNode(of: r)
+            guard element.parent?.primitive is _ForEachPrimitive, !isSupplementary(r), canDerealize(element) else { continue }
+            element.derealize()
+            highlighted.remove(ObjectIdentifier(r))
+            count += 1
+        }
+        derealizedCount += count
+        if count > 0, NSView._traceInvalidation { NSView._trace("list de-realized \(count) rows beyond \(keep) (visible \(visibleBand))") }
+    }
+    /// The clip view scrolled: when deferred rows came into the band, the list measures
+    /// and places again (their bodies run in that pass).
+    /// A deferred row within half the margin of the visible rows triggers the pass, which
+    /// then realizes the whole band: the next half margin of scrolling costs no pass (every
+    /// wheel notch re-laid the list out while the band's edge kept meeting deferred rows).
+    private func scrolled() {
+        guard hasDeferredRows, let node else { return }
+        refreshBand()
+        let slack = (visibleBand.lowerBound - band.lowerBound) / 2
+        let inner = (visibleBand.lowerBound - slack)...(visibleBand.upperBound + slack)
+        for r in rowNodes where r.isDeferred {
+            if let f = lastRowFrames[ObjectIdentifier(r)], f.maxY >= inner.lowerBound, f.minY <= inner.upperBound {
+                node.invalidateMeasurement()
+                return
+            }
+        }
+    }
+
     init(content: _AnyViewBox, selection: _ListSelection?, rowInset: CGFloat, rowPadding: CGFloat, sidebar: Bool = false) {
         self.selection = selection
         self.rowInset = rowInset
         self.rowPadding = rowPadding
         self.sidebar = sidebar
         super.init()
-        view.sidebar = sidebar
-        view.onKeyChange = { [weak self] in self?.refreshHighlight() }
         children = [content]
-        wireView()
     }
     override var nsView: NSView? { view }
+    override func attach(to node: _ViewNode) {
+        super.attach(to: node)
+        wireView()
+    }
     override func update(from other: _Primitive) {
         super.update(from: other)
         guard let o = other as? _ListRowsPrimitive else { return }
@@ -369,7 +587,7 @@ final class _ListRowsPrimitive: _Primitive {
         for (i, c) in node.children.enumerated() {
             var inner = context
             if node.primitive is _ForEachPrimitive, context.actions != nil || context.move != nil, context.offset == nil { inner.offset = i }
-            if c.box.value is _MetadataView { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
+            if c.isDeferred || c.box.value is _MetadataView { out.append(_Row(node: c, deleteTarget: inner.target, moveTarget: inner.moveTarget)); continue }
             if c.box.value is EmptyView { continue }
             if let p = c.primitive, p.isLayoutTransparent {
                 if let actions = p as? _RowActionsPrimitive { inner.actions = actions; inner.offset = nil }
@@ -423,21 +641,34 @@ final class _ListRowsPrimitive: _Primitive {
     override func sizeThatFits(_ proposal: ProposedViewSize, node: _ViewNode) -> CGSize {
         var height: CGFloat = 0
         var width: CGFloat = 0
+        refreshBand()
         // Rows get the list's width. Under an infinite (or no) width the list takes its
         // rows' ideal width, as SwiftUI's does: a row with a Spacer offered infinity would
         // answer infinity and make the list infinitely wide.
         let rowWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
-        for (i, r) in rows(node).enumerated() {
+        let all = rows(node)
+        derealizeFarRows(all)
+        for (i, r) in all.enumerated() {
+            // Separators lie between rows: the last row has no gap after it, so the list ends
+            // where its last row does. With a gap after it, a `scrollTo` of the last row with a
+            // bottom anchor and the live-edge anchor (the document's end) disagreed by that
+            // point, and the clip view went a point too far and came back a frame later on
+            // every landing (ADR-0058 round 10's 1 px jitter).
+            let last = i == all.count - 1
+            if !realizeIfNeeded(r, top: height) {
+                height += slotHeight(of: r) - (last ? 1 : 0)
+                continue
+            }
             if _ListRowDecorationPrimitive.traits(of: r) != nil {
                 // A decorated row (listRowInsets/Background/Separator) insets itself.
                 let s = r.sizeThatFits(ProposedViewSize(width: rowWidth, height: nil))
-                height += s.height + 1
+                height += Self.wholeHeight(s.height) + (last ? 0 : 1)
                 width = max(width, s.width)
                 continue
             }
             let m = metrics(of: r, index: i)
             let s = r.sizeThatFits(ProposedViewSize(width: rowWidth.map { max(0, $0 - m.leading - m.trailing) }, height: nil))
-            height += s.height + m.top + m.bottom + m.gap
+            height += Self.wholeHeight(s.height) + m.top + m.bottom + (last ? 0 : m.gap)
             width = max(width, s.width + m.leading + m.trailing)
         }
         return CGSize(width: proposal.width.map { $0.isFinite ? max($0, width) : width } ?? width, height: height)
@@ -445,8 +676,11 @@ final class _ListRowsPrimitive: _Primitive {
     override func place(node: _ViewNode, in rect: CGRect) {
         var y = rect.minY
         var frames: [CGRect] = []
+        refreshBand()
+        layoutPasses += 1
         let entries = rowEntries(node)
         let nodes = entries.map(\.node)
+        derealizeFarRows(nodes)
         rowNodes = nodes
         rowDeleteTargets = entries.map(\.deleteTarget)
         rowMoveTargets = entries.map(\.moveTarget)
@@ -455,27 +689,111 @@ final class _ListRowsPrimitive: _Primitive {
         // A header or footer's value is the row object itself: no selection ever holds it.
         rowValues = nodes.enumerated().map { supplementary.contains($0) ? AnyHashable(ObjectIdentifier($1)) : value(of: $1, index: $0) }
         var hiddenAbove: Set<Int> = [], hiddenBelow: Set<Int> = []
+        var rowFrames: [ObjectIdentifier: CGRect] = [:]
+        var slots: [ObjectIdentifier: CGFloat] = [:]
+        var realizedHeights: CGFloat = 0, realizedRows = 0
+        var deferredRows = false
+        // The frame animation the row above is running, while it moves with the pack.
+        var lead: _RunningAnimation?
+        // A new row rode `lead` in this pass: every row below it rides too. A row whose
+        // frame this pass left alone keeps the animation it had, and that one no longer
+        // puts it a pitch below the row above: a late line inserted above the line that
+        // landed a moment earlier (Sibyl's two channels, ADR-0058 round 5) rode in on the
+        // trim's slide to the very frame that earlier line still showed, and the two were
+        // drawn on top of each other, then a third of a pitch apart until both settled.
+        var rodeLead = false
         for (i, r) in nodes.enumerated() {
+            // A row inserted in this layout and not placed yet: not a deferred row coming
+            // into the band, which has a slot frame and fills in where it is, nor a row
+            // realized again (its element was inserted long ago). Decided by the element's
+            // insertion, not by looking the node up in `lastRowFrames`: those keys are
+            // ObjectIdentifiers of last pass's nodes, and one freed since (a trimmed row's
+            // element) can come back as a new row's address, which then read as placed
+            // before and landed at its final frame while the rows above it slid.
+            let isNew = elementNode(of: r).insertedThisPass && !r.hasLaidOut
+            defer { if !isNew { lead = Self.frameAnimation(in: r) } }
+            // A row inserted under an animation fades in, as SwiftUI's default transition
+            // has it: inserted above a row still sliding, its first frame shares that row's
+            // y (the row below has not moved yet), which fully drawn read as two lines on top
+            // of each other (ADR-0058 round 6); faded in, the pack's slide reads as motion.
+            if isNew, r.effectiveAnimation != nil {
+                let element = elementNode(of: r)
+                if element.transition == nil { element.transition = .opacity }
+            }
+            let wasDeferred = r.isDeferred
+            if !realizeIfNeeded(r, top: y - rect.minY) {
+                // Not near the visible rows: its slot (estimated, or measured before it was
+                // de-realized), with its separator; the row itself has nothing to place
+                // until it is realized.
+                let h = slotHeight(of: r) - (i == nodes.count - 1 ? 1 : 0)      // no gap after the last row
+                let slot = CGRect(x: 0, y: y - rect.minY, width: rect.width, height: h)
+                frames.append(slot)
+                rowFrames[ObjectIdentifier(r)] = slot
+                if let measured = slotHeights[slotKey(of: r)] { slots[slotKey(of: r)] = measured }
+                deferredRows = true
+                y += h
+                continue
+            }
+            // A row the measure pass left as a slot and this placement realized (the band
+            // moved between the two: the window grew, the clip view followed the live edge).
+            // Its slot was estimated when the list was measured, so the mismatch check below
+            // asks for another measurement; the PC's parked matrix rows began here.
+            if wasDeferred, NSView._traceInvalidation { NSView._trace("list realized row \(i) in place (not in sizeThatFits), band \(band)") }
             if let traits = _ListRowDecorationPrimitive.traits(of: r) {
                 if traits.separatorHidden.contains(.top) { hiddenAbove.insert(i) }
                 if traits.separatorHidden.contains(.bottom) { hiddenBelow.insert(i) }
                 let s = r.sizeThatFits(ProposedViewSize(width: rect.width, height: nil))
-                r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: s.height).integralIfNeeded)
-                frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: s.height))
-                y += s.height + 1
+                let h = Self.wholeHeight(s.height)
+                r.place(in: CGRect(x: rect.minX, y: y, width: rect.width, height: h).integralIfNeeded)
+                if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
+                frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: h))
+                rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
+                rowFrames[slotKey(of: r)] = frames[frames.count - 1]
+                slots[slotKey(of: r)] = h + 1
+                y += h + (i == nodes.count - 1 ? 0 : 1)          // separators lie between rows
                 continue
             }
             let m = metrics(of: r, index: i)
             let available = max(0, rect.width - m.leading - m.trailing)
             let s = r.sizeThatFits(ProposedViewSize(width: available, height: nil))
-            let rowHeight = s.height + m.top + m.bottom
+            let h = Self.wholeHeight(s.height)
+            let rowHeight = h + m.top + m.bottom
             // The row's content sits at its own width against the leading edge (a list
             // row is leading-aligned; a stack given the full width would centre itself).
             let w = min(s.width, available)
             let x = node.environment.layoutDirection == .rightToLeft ? rect.maxX - m.trailing - w : rect.minX + m.leading
-            r.place(in: CGRect(x: x, y: y + m.top, width: w, height: s.height).integralIfNeeded)
+            r.place(in: CGRect(x: x, y: y + m.top, width: w, height: h).integralIfNeeded)
+            if let lead, isNew || (rodeLead && !Self.rides(r, along: lead)) { Self.ride(r, along: lead); rodeLead = true }
             frames.append(CGRect(x: 0, y: y - rect.minY, width: rect.width, height: rowHeight))
-            y += rowHeight + m.gap
+            rowFrames[ObjectIdentifier(r)] = frames[frames.count - 1]
+            rowFrames[slotKey(of: r)] = frames[frames.count - 1]
+            slots[slotKey(of: r)] = rowHeight + m.gap
+            if !supplementary.contains(i) { realizedHeights += rowHeight + m.gap; realizedRows += 1 }
+            y += rowHeight + (i == nodes.count - 1 ? 0 : m.gap)   // separators lie between rows
+        }
+        lastRowFrames = rowFrames
+        slotHeights = slots
+        hasDeferredRows = deferredRows
+        if realizedRows > 0 { estimatedRowHeight = (realizedHeights / CGFloat(realizedRows)).rounded() }
+        // The rows' slots have to end where the list's measured height says: the height came
+        // from `sizeThatFits`, memoised, and rows realized or de-realized since (in this very
+        // placement, when the band moved between the two) measure differently from their
+        // estimate. Off by a point, the document was a point taller than its rows, the live
+        // edge sat a point high and settled a frame later (the PC's 1 px jitter on every
+        // landing, ADR-0058 round 9) and the matrix columns' lists read "slots end at N, the
+        // list is M tall" on every append. A mismatch asks for a settle pass, which measures
+        // again with the rows as they now are; the same mismatch twice is left alone, so a
+        // list that cannot agree (a row wider than its proposal) does not loop.
+        let slotsEnd = (y - rect.minY).rounded(toPlaces: 3)
+        lastSlotsEnd = slotsEnd
+        if abs(slotsEnd - rect.height) > 0.5 {
+            if lastHeightMismatch != slotsEnd {
+                lastHeightMismatch = slotsEnd
+                if NSView._traceInvalidation { NSView._trace("list slots end at \(slotsEnd), placed \(rect.height) tall: measuring again") }
+                node.invalidateMeasurement()
+            }
+        } else {
+            lastHeightMismatch = nil
         }
         // The rows' separators and selection repaint only when they moved or changed.
         if view.rowFrames != frames || view.hiddenSeparatorsAbove != hiddenAbove || view.hiddenSeparatorsBelow != hiddenBelow {
@@ -490,25 +808,142 @@ final class _ListRowsPrimitive: _Primitive {
         }
         refreshHighlight()
     }
-    override func didSyncBackingViews(node: _ViewNode) { refreshHighlight() }
+    override func didSyncBackingViews(node: _ViewNode) {
+        refreshHighlight(); syncLineScroll()
+        if NSView._traceInvalidation { for line in slotMismatches() { NSView._trace("list slot check: \(line)") } }
+    }
+
+    /// Where the views disagree with the layout just synced, as trace lines (none when they
+    /// agree): a realized row's view outside its slot or above the end of the row before
+    /// it, a view in the list that belongs to no realized row, slots that do not fill the
+    /// list. Rows mid-animation are skipped (their views are presented elsewhere on purpose).
+    /// The PC's matrix switch (ADR-0058 round 8) showed blank slots and two lines drawn in
+    /// one slot that the host lays out cleanly; with `APPKITWIN_TRACE` this tells a layout
+    /// fault (lines here) from a paint fault (no lines, stale pixels).
+    func slotMismatches() -> [String] {
+        var out: [String] = []
+        var expected = Set<ObjectIdentifier>()
+        var previousEnd: CGFloat = -.infinity
+        for (i, r) in rowNodes.enumerated() where !r.isDeferred {
+            var nodes: [_ViewNode] = []
+            Self.backingNodes(of: r, into: &nodes)
+            for n in nodes { if let v = n.primitive?.nsView { expected.insert(ObjectIdentifier(v)) } }
+            guard view.rowFrames.indices.contains(i), Self.frameAnimation(in: r) == nil else { continue }
+            let slot = view.rowFrames[i]
+            var end = previousEnd
+            for n in nodes {
+                guard let v = n.primitive?.nsView, v.isDescendant(of: view), !v.isHidden else { continue }
+                let f = v.convert(v.bounds, to: view)
+                if f.minY < slot.minY - 0.5 || f.maxY > slot.maxY + 0.5 || f.minY < previousEnd - 0.5 {
+                    out.append("row \(i) \(type(of: v)) at \(f) outside its slot \(slot) (row above ends at \(previousEnd))")
+                }
+                end = max(end, f.maxY)
+            }
+            previousEnd = end
+        }
+        for v in view.subviews where !expected.contains(ObjectIdentifier(v)) && !v.isHidden {
+            out.append("stray \(type(of: v)) at \(v.frame) belongs to no realized row (or to a row leaving under a removal transition)")
+        }
+        // The list view is as tall as the slots, the last separator included; while the list
+        // node's own frame animates (`.animation` on the List), the view lags by design.
+        if let node, node.runningAnimations.allSatisfy({ $0.property != .frame }), abs(lastSlotsEnd - view.frame.height) > 0.5 {
+            out.append("slots end at \(lastSlotsEnd), the list is \(view.frame.height) tall")
+        }
+        return out
+    }
+
+    /// The state of the band and the last rows, a line each: what a test prints when a line
+    /// that landed at the live edge has no row (the macOS release CI run of ADR-0058 round 11,
+    /// which no local build reproduced).
+    func _liveEdgeReport(last n: Int = 3) -> String {
+        var out: [String] = []
+        out.append("list view \(view.frame) visible \(view.visibleRect) band \(band) visibleBand \(visibleBand) estimate \(estimatedRowHeight) slotsEnd \(lastSlotsEnd)")
+        out.append("rows \(rowNodes.count) deferredRows \(hasDeferredRows) realized \(realizedCount) derealized \(derealizedCount) passes \(layoutPasses) node frame \(node?.frame ?? .null) children \(node?.children.count ?? -1) needsUpdate \(node?.needsUpdate ?? false) needsPlace \(node?.needsPlace ?? false)")
+        if let node { out.append("current rows (fresh walk): \(rows(node).count)") }
+        for (i, r) in rowNodes.enumerated().suffix(n) {
+            let e = elementNode(of: r)
+            var views: [NSView] = []
+            r.collectBackingViews(into: &views)
+            let frames = views.map { $0.convert($0.bounds, to: view) }
+            out.append("row \(i) id \(String(describing: r.box.id).prefix(40)) deferred \(r.isDeferred) laidOut \(r.hasLaidOut) inserted \(e.insertedThisPass) element==row \(e === r) frame \(lastRowFrames[ObjectIdentifier(r)].map { "\($0)" } ?? "none") slotFrame \(lastRowFrames[slotKey(of: r)].map { "\($0)" } ?? "none") slotHeight \(slotHeights[slotKey(of: r)].map { "\($0)" } ?? "none") views \(views.map { "\(type(of: $0))" }) at \(frames) attached \(views.map { $0.isDescendant(of: view) })")
+        }
+        return out.joined(separator: "\n")
+    }
+
+    // MARK: Rows inserted mid-animation
+
+    /// The topmost backing-view nodes of a row (nested backing views follow their parent's
+    /// presented frame).
+    private static func backingNodes(of row: _ViewNode, into out: inout [_ViewNode]) {
+        if row.primitive?.nsView != nil { out.append(row); return }
+        for c in row.children { backingNodes(of: c, into: &out) }
+    }
+    /// The vertical frame animation a row's views are running (they all move by the same
+    /// delta when the rows above them grew or shrank), if any.
+    private static func frameAnimation(in row: _ViewNode) -> _RunningAnimation? {
+        var nodes: [_ViewNode] = []
+        backingNodes(of: row, into: &nodes)
+        for n in nodes {
+            if let a = n.runningAnimations.first(where: { $0.property == .frame }), a.from.count == 4, a.to.count == 4,
+               abs(a.from[1] - a.to[1]) > 0.5 { return a }
+        }
+        return nil
+    }
+    /// Whether a row's views already move with `lead`: offset from their frames as the
+    /// lead's views are, on the same clock.
+    private static func rides(_ row: _ViewNode, along lead: _RunningAnimation) -> Bool {
+        guard let a = frameAnimation(in: row) else { return false }
+        return a.start == lead.start && abs((a.from[1] - a.to[1]) - (lead.from[1] - lead.to[1])) <= 0.5
+            && abs((a.from[0] - a.to[0]) - (lead.from[0] - lead.to[0])) <= 0.5
+    }
+    /// A row placed for the first time while the row above it slides (a transcript trims
+    /// its front and appends under `.animation`): its views start where the row above's
+    /// old frame would have put them and slide in with the pack, in phase with it. Placed
+    /// at its final frame at once, it was drawn on top of the row above, still presented
+    /// at its old frame, and then half over it until the spring settled (ADR-0058 round 4).
+    private static func ride(_ row: _ViewNode, along lead: _RunningAnimation) {
+        let dx = lead.from[0] - lead.to[0], dy = lead.from[1] - lead.to[1]
+        var nodes: [_ViewNode] = []
+        backingNodes(of: row, into: &nodes)
+        for n in nodes {
+            let f = n.frame
+            n.animate(.frame, from: [f.minX + dx, f.minY + dy, f.width, f.height], to: [f.minX, f.minY, f.width, f.height],
+                      with: lead.animation, start: lead.start)
+        }
+    }
 
     /// Mirrors the binding into the view and the row texts.
     private func refreshHighlight() {
         let selected = selection?.get() ?? []
         let indices = Set(rowValues.indices.filter { selected.contains(rowValues[$0]) })
-        let emphasized = view.window?.isKeyWindow ?? true
+        let emphasized = view.window?._appearsActive ?? true
         if view.selectedRows != indices || view.emphasized != emphasized {
             view.selectedRows = indices
             view.emphasized = emphasized
             view.needsDisplay = true
         }
-        for (i, r) in rowNodes.enumerated() {
-            var views: [NSView] = []
-            r.collectBackingViews(into: &views)
-            // Text (and symbols) turn white on the accent selection of a key window; on the
-            // unemphasized grey selection of an inactive one they keep their colours.
-            for v in views { setSelected(indices.contains(i) && emphasized, in: v) }
+        // Text (and symbols) turn white on the accent selection of a key window; on the
+        // unemphasized grey selection of an inactive one they keep their colours. Only the
+        // selected rows are walked (a selected row's texts may be new since the last pass),
+        // and the rows that left the selection: walking every row's backing views ran on
+        // each animation frame, over a thousand transcript rows.
+        var now: Set<ObjectIdentifier> = []
+        if emphasized {
+            for i in indices where rowNodes.indices.contains(i) {
+                let r = rowNodes[i]
+                now.insert(ObjectIdentifier(r))
+                mark(r, selected: true)
+            }
         }
+        for r in rowNodes where highlighted.contains(ObjectIdentifier(r)) && !now.contains(ObjectIdentifier(r)) { mark(r, selected: false) }
+        highlighted = now
+    }
+    /// The rows whose texts are drawn selected.
+    private var highlighted: Set<ObjectIdentifier> = []
+    private func mark(_ row: _ViewNode, selected: Bool) {
+        var views: [NSView] = []
+        row.collectBackingViews(into: &views)
+        for v in views { setSelected(selected, in: v) }
     }
     private func setSelected(_ on: Bool, in v: NSView) {
         if let t = v as? _TextView { t.isInSelectedRow = on }
@@ -835,5 +1270,12 @@ final class _TableCellsPrimitive: _Primitive {
             c.place(in: CGRect(x: x, y: rect.midY - s.height / 2, width: min(s.width, ws[i]), height: s.height).integralIfNeeded)
             x += ws[i] + _TableCellsPrimitive.spacing
         }
+    }
+}
+
+private extension CGFloat {
+    func rounded(toPlaces places: Int) -> CGFloat {
+        let m = pow(10, CGFloat(places))
+        return (self * m).rounded() / m
     }
 }

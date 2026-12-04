@@ -63,6 +63,8 @@ import CoreText
     private static let scrollerAction = Selector(("_scrollerChanged:"))
 
     @MainActor open override var isOpaque: Bool { _drawsBackground }
+    /// Without a background or a border the scroll view draws nothing: no layer content.
+    @MainActor open override var _drawsNoLayerContent: Bool { !_drawsBackground && _borderType == .noBorder }
 
     private var _borderInset: CGFloat {
         switch _borderType {
@@ -419,7 +421,12 @@ import CoreText
     @MainActor open override func scrollWheel(with event: NSEvent) {
         let clip = _contentView
         var dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
-        if !event.hasPreciseScrollingDeltas { dx *= _horizontalLineScroll; dy *= _verticalLineScroll }
+        if event._scrollsByPage {
+            // Windows' "one screen at a time" wheel setting: a notch is a page, the visible
+            // size less the page scroll (a line of context stays), as Page Down moves.
+            dx *= max(1, clip.bounds.width - _horizontalPageScroll)
+            dy *= max(1, clip.bounds.height - _verticalPageScroll)
+        } else if !event.hasPreciseScrollingDeltas { dx *= _horizontalLineScroll; dy *= _verticalLineScroll }
         if _usesPredominantAxisScrolling { if abs(dx) > abs(dy) { dy = 0 } else { dx = 0 } }
         var o = clip.bounds.origin
         o.x -= dx
@@ -731,4 +738,65 @@ import CoreText
     // Requirement of NSTextFinderBarContainer
     open func findBarViewDidChangeHeight() { MainActor.assumeIsolated { tile() } }
     private var _isFindBarVisible = false
+}
+
+// MARK: - Paging keys
+
+/// Page Up/Down, Home/End and the document-movement commands reach the scroll view through
+/// the responder chain from a focused view inside it (a list without a selection, a form
+/// control), as AppKit's scroll view answers `pageDown:`, `scrollPageDown:` and
+/// `scrollToEndOfDocument:` (the PC round of ADR-0058: End and Page Down did nothing in a
+/// 2,800-row log). A text view handles these itself and never forwards them.
+extension NSScrollView: NSSelectorHandling {
+    private static let pageDownSelectors = [Selector(("pageDown:")), Selector(("scrollPageDown:"))]
+    private static let pageUpSelectors = [Selector(("pageUp:")), Selector(("scrollPageUp:"))]
+    private static let beginningSelectors = [Selector(("scrollToBeginningOfDocument:")), Selector(("moveToBeginningOfDocument:")), Selector(("moveToBeginningOfLine:"))]
+    private static let endSelectors = [Selector(("scrollToEndOfDocument:")), Selector(("moveToEndOfDocument:")), Selector(("moveToEndOfLine:"))]
+
+    /// Whether the document is taller than the clip view along y: only then are the keys the
+    /// scroll view's (a short document leaves them to the rest of the chain).
+    @MainActor private var _scrollsVertically: Bool {
+        let clip = contentView
+        return clip.documentRect.height > clip.bounds.height + 0.5
+    }
+
+    public func respondsToSelectorAction(_ action: Selector) -> Bool {
+        guard _scrollsVertically else { return false }
+        return (Self.pageDownSelectors + Self.pageUpSelectors + Self.beginningSelectors + Self.endSelectors).contains(action)
+    }
+
+    public func performSelectorAction(_ action: Selector, with sender: Any?) -> Bool {
+        guard _scrollsVertically else { return false }
+        let clip = contentView
+        var o = clip.bounds.origin
+        // A page is the visible height less `verticalPageScroll`, so a line of context stays.
+        let page = max(1, clip.bounds.height - verticalPageScroll)
+        let toBeginning = Self.beginningSelectors.contains(action), toEnd = Self.endSelectors.contains(action)
+        if Self.pageDownSelectors.contains(action) { o.y += clip.isFlipped ? page : -page }
+        else if Self.pageUpSelectors.contains(action) { o.y += clip.isFlipped ? -page : page }
+        else if !toBeginning && !toEnd { return false }
+        /// The document edge the key goes to, as the document is now.
+        func edge() -> CGFloat {
+            let doc = clip.documentRect
+            return toBeginning == clip.isFlipped ? doc.minY : doc.maxY
+        }
+        if toBeginning || toEnd { o.y = edge() }
+        clip.scroll(to: o)
+        // A lazy document (a SwiftUI List realizing the rows near the visible ones, NSTableView
+        // with estimated row heights) lays out the rows the scroll exposed, their real heights
+        // replace the estimates and the document grows or shrinks: End then stopped rows short
+        // of the end (the PC round of ADR-0058, round 4: 20 rows, a second press reached it).
+        // The layout runs now and the scroll re-pins to the edge while the document changes,
+        // a few rounds at most (each realizes the rows the previous one exposed).
+        for _ in 0..<4 {
+            if let window { window.layoutIfNeeded() } else { _layoutRoot.layoutSubtreeIfNeeded() }
+            guard toBeginning || toEnd else { break }
+            let before = clip.bounds.origin
+            o.y = edge()
+            clip.scroll(to: o)
+            if abs(clip.bounds.origin.y - before.y) < 0.5 { break }
+        }
+        reflectScrolledClipView(clip)
+        return true
+    }
 }

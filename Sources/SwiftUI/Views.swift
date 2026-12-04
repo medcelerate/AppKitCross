@@ -426,6 +426,25 @@ final class _TextView: NSView {
         return (firstFont.ascender.rounded(.up), (used.height + lastFont.descender).rounded(.up))
     }
 
+    /// `APPKITWIN_TRACE_VIEWS`: the string and font, the ideal (one-line) size, how many
+    /// lines it takes at the width it was given, and the ink of the one-line layout.
+    override var _traceDetails: String {
+        let saved = container.size
+        defer { container.size = saved }
+        let font = storage.length > 0 ? storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+        let ideal = size(for: nil)
+        container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+        var lines = 0
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) { _, _, _, _, _ in lines += 1 }
+        let used = layoutManager.usedRect(for: container)
+        container.size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let range = layoutManager.glyphRange(for: container)
+        let ink = NSView._inkWidth(width: ideal.width + 40, height: ideal.height + 8) {
+            layoutManager.drawGlyphs(forGlyphRange: range, at: NSPoint(x: 0, y: 4))
+        }
+        return "text '\(storage.string)' font \(font?.fontName ?? "?") \(font?.pointSize ?? 0) ideal \(ideal.width)x\(ideal.height) at width \(bounds.width): \(lines) line(s) used \(used.width) ink \(ink.map { "\($0)" } ?? "n/a")"
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
         let range = layoutManager.glyphRange(for: container)
@@ -1820,8 +1839,19 @@ extension Label where Title == Text, Icon == Image {
 
 @MainActor
 final class _ScrollPrimitive: _Primitive {
-    let scroll = NSScrollView(frame: .zero)
-    let document = _ContainerView(frame: .zero)
+    /// Made on first use: a primitive made for a re-run only hands its values to the
+    /// attached one, and made eagerly its scroll view, clip view, scroller and document were
+    /// made and dropped with each re-run (a List's body re-ran for every appended line:
+    /// ADR-0058 round 8).
+    private(set) lazy var scroll: NSScrollView = {
+        let s = NSScrollView(frame: .zero)
+        s.documentView = document
+        s.drawsBackground = false
+        s.hasVerticalScroller = axes.contains(.vertical) && showsIndicators
+        s.hasHorizontalScroller = axes.contains(.horizontal) && showsIndicators
+        return s
+    }()
+    private(set) lazy var document = _ContainerView(frame: .zero)
     var axes: Axis.Set
     var showsIndicators: Bool
     init(axes: Axis.Set, showsIndicators: Bool, content: _AnyViewBox) {
@@ -1829,10 +1859,6 @@ final class _ScrollPrimitive: _Primitive {
         self.showsIndicators = showsIndicators
         super.init()
         children = [content]
-        scroll.documentView = document
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = axes.contains(.vertical) && showsIndicators
-        scroll.hasHorizontalScroller = axes.contains(.horizontal) && showsIndicators
     }
     override var nsView: NSView? { scroll }
     override func update(from other: _Primitive) {
@@ -2116,13 +2142,18 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
     public init<V: BinaryFloatingPoint>(_ title: String, value: V?, total: V = 1) where Label == Text, CurrentValueLabel == EmptyView {
         self.value = value.map { Double($0) }; self.total = Double(total); label = Text(title); currentValueLabel = nil
     }
+    @Environment(\.progressViewStyle) private var style
+    /// Automatic style, as on macOS: a value makes a linear bar with its label above it; no
+    /// value makes a spinner with the label beneath, both centred (a window's "Loading…").
+    private var spins: Bool { style == .circular || (style == .automatic && value == nil) }
     public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let label { label }
+        VStack(alignment: spins ? .center : .leading, spacing: spins ? 8 : 4) {
+            if let label, !spins { label }
             // The indicator is an AXProgressIndicator (UIA ProgressBar, AT-SPI progress bar)
             // with the value in 0...total and the label as its name; an indeterminate
             // one (an AXBusyIndicator when circular) has no value.
-            _ProgressIndicator(value: value, total: total, label: (label as? Text)?._string)
+            _ProgressIndicator(value: value, total: total, label: (label as? Text)?._string, spins: spins)
+            if let label, spins { label }
             if let currentValueLabel { currentValueLabel.font(.caption) }
         }
     }
@@ -2135,7 +2166,8 @@ struct _ProgressIndicator: View, _PrimitiveView {
     let value: Double?
     let total: Double
     let label: String?
-    func _makePrimitive(node: _ViewNode) -> _Primitive { _ProgressPrimitive(value: value, total: total, label: label) }
+    let spins: Bool
+    func _makePrimitive(node: _ViewNode) -> _Primitive { _ProgressPrimitive(value: value, total: total, label: label, spins: spins) }
 }
 
 @MainActor
@@ -2143,8 +2175,9 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     var value: Double?
     var total: Double
     var label: String?
-    init(value: Double?, total: Double, label: String?) {
-        self.value = value; self.total = total; self.label = label
+    var spins: Bool
+    init(value: Double?, total: Double, label: String?, spins: Bool) {
+        self.value = value; self.total = total; self.label = label; self.spins = spins
         let p = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 160, height: 20))
         p.minValue = 0
         p.maxValue = max(total, 0.0001)
@@ -2154,7 +2187,7 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     override func update(from other: _Primitive) {
         super.update(from: other)
         guard let o = other as? _ProgressPrimitive else { return }
-        value = o.value; total = o.total
+        value = o.value; total = o.total; spins = o.spins
         if o.label != label {
             // Only the label this primitive set is replaced; an `.accessibilityLabel` modifier
             // above re-applies its own after the update.
@@ -2166,8 +2199,7 @@ final class _ProgressPrimitive: _ControlPrimitive<NSProgressIndicator> {
     override func attach(to node: _ViewNode) { super.attach(to: node); apply() }
     override func detach() { control.stopAnimation(nil); super.detach() }
     private func apply() {
-        let circular = node?.environment.progressViewStyle == .circular
-        let style: NSProgressIndicator.Style = circular ? .spinning : .bar
+        let style: NSProgressIndicator.Style = spins ? .spinning : .bar
         if control.style != style { control.style = style }
         control.maxValue = max(total, 0.0001)
         if let v = value {

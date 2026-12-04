@@ -299,6 +299,7 @@ final class Win32Backend: PlatformBackend {
     private func pump() -> Bool {
         var msg = MSG()
         var lastService = GetTickCount64()
+        var lastPresent = lastService
         while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
             if msg.message == UINT(WM_QUIT) {
                 PostQuitMessage(Int32(truncatingIfNeeded: msg.wParam))
@@ -321,6 +322,12 @@ final class Win32Backend: PlatformBackend {
             // the demo's probe never ran); the queue is serviced here every 50 ms regardless.
             let now = GetTickCount64()
             if now - lastService >= 50 { _ = PlatformMainQueue.service(); lastService = now }
+            // The converse: Windows synthesises WM_PAINT only once the queue holds no posted
+            // message, so a stream of them (a layout posted by every frame of a spring, the
+            // accessibility flush behind each) held every dirty window unpainted until the
+            // stream paused (ADR-0058 round 6). A dirty window is painted at least every
+            // 32 ms whatever the queue holds.
+            if now - lastPresent >= 32 { for w in windows { w.displayIfNeeded() }; lastPresent = now }
         }
         fireFrameIfDue()
         // Blocks queued on the main queue from other threads, and RunLoop timers.

@@ -335,10 +335,40 @@ public final class CGContext {
         clip(to: rects.dropFirst().reduce(first) { $0.union($1) })
     }
 
+    /// - SeeAlso: https://developer.apple.com/documentation/coregraphics/cgcontext/drawlineargradient(_:start:end:options:)
+    /// One Direct2D linear-gradient brush over the clip (a SwiftUI gradient used to cost up
+    /// to 256 band fills a paint: the Sibyl level meters, ADR-0058 round 5). Without the
+    /// extend options the fill stops at the start and end lines, as CoreGraphics' does.
+    public func drawLinearGradient(_ gradient: CGGradient, start: CGPoint, end: CGPoint, options: CGGradientDrawingOptions) {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let len = (dx * dx + dy * dy).squareRoot()
+        // The gradient's own space: the start at the origin, the end at (len, 0).
+        saveGState()
+        defer { restoreGState() }
+        translateBy(x: start.x, y: start.y)
+        if len > 1e-6 { rotate(by: atan2(dy, dx)) }
+        let box = state.clipBox
+        let reach: CGFloat = box.isNull || box.isEmpty || box.width > 1e9 || box.height > 1e9 ? 1e5 : (box.width + box.height) * 2 + len + 1
+        let stops = gradient._flatStops
+        guard let brush = stops.withUnsafeBufferPointer({ cd2d_brush_create_linear_gradient(target, $0.baseAddress, Int32(gradient.colors.count),
+                                                                                              0, 0, Float(max(len, 1e-6)), 0, Float(state.alpha)) }) else { return }
+        defer { cd2d_brush_release(brush) }
+        let x0 = options.contains(.drawsBeforeStartLocation) ? -reach : 0
+        let x1 = options.contains(.drawsAfterEndLocation) ? len + reach : len
+        guard x1 > x0 else { return }
+        cd2d_target_fill_rect(target, Float(x0), Float(-reach), Float(x1), Float(reach), brush)
+    }
+
     public func clip(using rule: CGPathFillRule = .winding) {
         defer { currentPath = CGMutablePath() }
         _recorder?.recordClip(currentPath, rule: rule)
-        guard let geometry = makeGeometry(currentPath, rule: rule) else { return }
+        guard let geometry = makeGeometry(currentPath, rule: rule) else {
+            // An empty path clips everything, as CoreGraphics does (a shape mask at level
+            // zero): an empty rect clip, not no clip (ADR-0058 round 5: the meters drew
+            // their whole gradient with no signal).
+            clip(to: .zero)
+            return
+        }
         cd2d_target_push_clip_path(target, geometry)
         cd2d_path_release(geometry)      // the layer keeps the geometry alive
         clipKinds.append(.path)

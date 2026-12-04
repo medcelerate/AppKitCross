@@ -251,6 +251,10 @@ open class CALayer: NSObject, CAMediaTiming {
     public private(set) var _rasterVersion = 0
     /// A number no other layer instance in the process gets (scene node ids; see _nodeID).
     public let _sceneSerial: Int = CALayer._takeSceneSerial()
+    /// The part of the layer a native host rasterises when an ancestor clips most of it
+    /// away (CALayerScene.swift), with a serial that versions the raster when it moves.
+    var _partialRaster: (rect: CGRect, serial: Int)?
+    var _partialRasterSerial: Int { _partialRaster?.serial ?? 0 }
     nonisolated(unsafe) private static var _lastSceneSerial = 0
     private static let _sceneSerialLock = NSLock()
     private static func _takeSceneSerial() -> Int {
@@ -273,13 +277,19 @@ open class CALayer: NSObject, CAMediaTiming {
     /// Properties that only affect compositing: a change leaves the rasterised content valid.
     static let compositingOnlyKeys: Set<String> = ["position", "transform", "opacity", "hidden", "anchorPoint", "anchorPointZ", "zPosition", "sublayerTransform"]
 
+    /// Live layers (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _liveCount = 0
+    deinit { CALayer._liveCount -= 1 }
+
     public required override init() {
         super.init()
+        CALayer._liveCount += 1
     }
 
     /// Copies `layer`'s model values (used for presentation layers).
     public required init(layer: Any) {
         super.init()
+        CALayer._liveCount += 1
         guard let l = layer as? CALayer else { return }
         _bounds = l._bounds; _position = l._position; _zPosition = l._zPosition
         _anchorPoint = l._anchorPoint; _anchorPointZ = l._anchorPointZ
@@ -1289,6 +1299,8 @@ open class CALayer: NSObject, CAMediaTiming {
         let subs = p._sublayers.isEmpty ? _sublayers : p._sublayers
         let shadowOn = p._shadowOpacity > 0 && p._shadowColor != nil
         let alphaMask = p._mask != nil && !_maskIsSimpleClip
+        // A clip mask's own opacity dims what it lets through (a shape mask filled at 85 %).
+        let a = alphaMask ? a : a * CGFloat(p._mask?._opacity ?? 1)
         let group = p._opacity < 1 && allowsGroupOpacity && !subs.isEmpty
         // Device pixels per point: the CTM plus the target's backing scale (Windows and
         // Linux keep a window's scale in the target, not the CTM).
@@ -1506,6 +1518,9 @@ open class CALayer: NSObject, CAMediaTiming {
     private func _applyMask(to ctx: CGContext, in owner: CALayer) {
         let f = frame
         if let shape = self as? CAShapeLayer, let path = shape.path {
+            // An empty path masks everything; CoreGraphics' clip() with an empty path
+            // changes nothing (the meters at level zero drew their whole gradient).
+            if path.isEmpty { ctx.clip(to: .zero); return }
             var t = CGAffineTransform(translationX: f.minX - _bounds.minX, y: f.minY - _bounds.minY)
             ctx.addPath(path.copy(using: &t) ?? path)
             ctx.clip()

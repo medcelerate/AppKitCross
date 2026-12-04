@@ -269,7 +269,10 @@ import CoreText
     private func _computePlacement(contentSize: NSSize) -> _NSPopoverPlacement {
         let anchor = _anchorInScreen() ?? .zero
         let screen = (_positioningView?.window?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
-        return _NSPopoverPlacement.compute(anchor: anchor, contentSize: contentSize, preferredSide: _preferredSideInScreen, screen: screen)
+        // No shadow band where the window system shows no transparency (X11): the frame
+        // view paints an opaque backing, which a band would widen into a plain block.
+        let margin = (_window?.frameView.opaqueBacking == nil) ? _NSPopoverPlacement.shadowMargin : 0
+        return _NSPopoverPlacement.compute(anchor: anchor, contentSize: contentSize, preferredSide: _preferredSideInScreen, screen: screen, shadowMargin: margin)
     }
 
     /// The parent moved or resized, or the content size changed: the window follows.
@@ -460,6 +463,12 @@ struct _NSPopoverPlacement: Equatable {
     static let arrowHeight: CGFloat = 11
     static let arrowBase: CGFloat = 22
     static let cornerRadius: CGFloat = 6
+    /// The transparent band around the body and arrow where the frame view draws the
+    /// popover's shadow. A window-manager shadow follows the window's rectangle, which here
+    /// is the body plus the arrow strip: on Windows that put a rectangular shadow under the
+    /// transparent strip beside the arrow. Zero where the window system shows no
+    /// transparency (the frame view then paints an opaque backing).
+    static let shadowMargin: CGFloat = 14
 
     /// The window frame.
     var frame: NSRect
@@ -483,7 +492,7 @@ struct _NSPopoverPlacement: Equatable {
         }
     }
 
-    static func compute(anchor: NSRect, contentSize: NSSize, preferredSide: NSRectEdge, screen: NSRect) -> _NSPopoverPlacement {
+    static func compute(anchor: NSRect, contentSize: NSSize, preferredSide: NSRectEdge, screen: NSRect, shadowMargin m: CGFloat = shadowMargin) -> _NSPopoverPlacement {
         let h = arrowHeight
         let cw = contentSize.width, ch = contentSize.height
         func frame(for side: NSRectEdge) -> NSRect {
@@ -507,7 +516,8 @@ struct _NSPopoverPlacement: Equatable {
         }
         let candidates: [NSRectEdge] = [preferredSide, opposite(preferredSide)] + ([.minY, .maxY, .minX, .maxX].filter { $0 != preferredSide && $0 != opposite(preferredSide) })
         let side = candidates.first { slack(for: $0) >= 0 } ?? candidates.max { slack(for: $0) < slack(for: $1) } ?? preferredSide
-        var f = frame(for: side)
+        // The shadow band goes around the whole; the window, band included, stays on screen.
+        var f = frame(for: side).insetBy(dx: -m, dy: -m)
         let vertical = side == .minY || side == .maxY
         // Slide along the edge to stay on screen; then clamp the other axis as well.
         if vertical {
@@ -522,25 +532,25 @@ struct _NSPopoverPlacement: Equatable {
             if f.minX < screen.minX { f.origin.x = screen.minX }
         }
         f = NSRect(x: f.minX.rounded(), y: f.minY.rounded(), width: f.width.rounded(), height: f.height.rounded())
-        let margin = cornerRadius + arrowBase / 2
+        let margin = cornerRadius + arrowBase / 2 + m
         let body: NSRect
         let arrowEdge: NSRectEdge
         let offset: CGFloat
         switch side {
         case .minY:
-            body = NSRect(x: 0, y: 0, width: f.width, height: f.height - h)
+            body = NSRect(x: m, y: m, width: f.width - 2 * m, height: f.height - h - 2 * m)
             arrowEdge = .maxY
             offset = min(max(anchor.midX - f.minX, margin), f.width - margin).rounded()
         case .maxY:
-            body = NSRect(x: 0, y: h, width: f.width, height: f.height - h)
+            body = NSRect(x: m, y: h + m, width: f.width - 2 * m, height: f.height - h - 2 * m)
             arrowEdge = .minY
             offset = min(max(anchor.midX - f.minX, margin), f.width - margin).rounded()
         case .minX:
-            body = NSRect(x: 0, y: 0, width: f.width - h, height: f.height)
+            body = NSRect(x: m, y: m, width: f.width - h - 2 * m, height: f.height - 2 * m)
             arrowEdge = .maxX
             offset = min(max(anchor.midY - f.minY, margin), f.height - margin).rounded()
         default:
-            body = NSRect(x: h, y: 0, width: f.width - h, height: f.height)
+            body = NSRect(x: h + m, y: m, width: f.width - h - 2 * m, height: f.height - 2 * m)
             arrowEdge = .minX
             offset = min(max(anchor.midY - f.minY, margin), f.height - margin).rounded()
         }
@@ -559,13 +569,16 @@ final class _NSPopoverWindow: NSWindow {
 
     init(popover: NSPopover, contentSize: NSSize) {
         _popover = popover
-        frameView = _NSPopoverFrameView(frame: NSRect(origin: .zero, size: NSSize(width: contentSize.width, height: contentSize.height + _NSPopoverPlacement.arrowHeight)))
+        let m = _NSPopoverPlacement.shadowMargin
+        frameView = _NSPopoverFrameView(frame: NSRect(origin: .zero, size: NSSize(width: contentSize.width + 2 * m, height: contentSize.height + _NSPopoverPlacement.arrowHeight + 2 * m)))
         super.init(contentRect: frameView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         frameView.popover = popover
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // The frame view draws the shadow (`_NSPopoverPlacement.shadowMargin`): a platform
+        // shadow would outline the window's rectangle, arrow strip included.
+        hasShadow = false
         level = .floating
         contentView = frameView
     }
@@ -627,7 +640,8 @@ final class _NSPopoverFrameView: NSView {
 
     func setContent(_ view: NSView) {
         for s in subviews { s.removeFromSuperview() }
-        view.frame = bodyRect.isEmpty ? NSRect(origin: .zero, size: NSSize(width: frame.width, height: frame.height - _NSPopoverPlacement.arrowHeight)) : bodyRect
+        let m = _NSPopoverPlacement.shadowMargin
+        view.frame = bodyRect.isEmpty ? NSRect(x: m, y: m, width: frame.width - 2 * m, height: frame.height - _NSPopoverPlacement.arrowHeight - 2 * m) : bodyRect
         view.autoresizingMask = [.width, .height]
         addSubview(view)
     }
@@ -672,6 +686,7 @@ final class _NSPopoverFrameView: NSView {
             NSBezierPath.fill(bounds)
         }
         let path = outline
+        if opaqueBacking == nil { drawShadow(around: path) }
         let vibrant = effectiveAppearance.allowsVibrancy
         // Vibrant appearances (the default look, the HUD) let a little of what is behind
         // through where the platform composites alpha; plain ones are solid.
@@ -681,6 +696,26 @@ final class _NSPopoverFrameView: NSView {
         NSColor.separatorColor.withAlphaComponent(effectiveAppearance.isDark ? 1 : 0.8).setStroke()
         path.lineWidth = 1
         path.stroke()
+    }
+
+    /// A soft shadow around the outline, a little below it: rings of the outline stroked
+    /// wider and fainter outwards, within the window's shadow margin.
+    private func drawShadow(around path: NSBezierPath) {
+        let m = _NSPopoverPlacement.shadowMargin
+        guard m > 0 else { return }
+        let rings = Int(m) - 2
+        guard rings > 0 else { return }
+        var shifted = AffineTransform.identity
+        shifted.translate(x: 0, y: -2)
+        let ring = path.copy() as! NSBezierPath
+        ring.transform(using: shifted)
+        let dark = effectiveAppearance.isDark
+        for i in stride(from: rings, through: 1, by: -1) {
+            let t = CGFloat(i) / CGFloat(rings)
+            ring.lineWidth = 2 * CGFloat(i)
+            NSColor.black.withAlphaComponent((dark ? 0.09 : 0.055) * (1 - t) * (1 - t)).setStroke()
+            ring.stroke()
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -701,14 +736,16 @@ final class _NSPopoverFrameView: NSView {
 
 // MARK: - Pop animation
 
-/// The pop-out: the window starts a few points into the anchor and slides to its place,
-/// one step per frame of a `CADisplayLink` on Core Animation's clock (`CARuntime.now`,
-/// so tests drive it with a fake clock and `CARuntime.tick()`).
+/// The pop-out: a fade in place, as Apple's popover appears. The window sits at its
+/// final frame from the first frame (the content never shows offset) and its
+/// `alphaValue` eases from 0 to 1, one step per frame of a `CADisplayLink` on Core
+/// Animation's clock (`CARuntime.now`, so tests drive it with a fake clock and
+/// `CARuntime.tick()`). `finish()` (the end of the fade, or the popover closing or
+/// detaching mid-fade) stops the link, leaves the alpha at exactly 1 and calls the
+/// completion once.
 @MainActor final class _NSPopoverPop {
-    private static let distance: CGFloat = 8
     private let window: NSWindow
     private var target: NSRect
-    private var startFrame: NSRect
     private let duration: TimeInterval
     private let completion: () -> Void
     private var startTime: CFTimeInterval = 0
@@ -718,47 +755,42 @@ final class _NSPopoverFrameView: NSView {
     init(window: NSWindow, placement: _NSPopoverPlacement, duration: TimeInterval, completion: @escaping () -> Void) {
         self.window = window
         self.target = placement.frame
-        self.startFrame = _NSPopoverPop.startFrame(for: placement)
         self.duration = duration
         self.completion = completion
-    }
-
-    private static func startFrame(for p: _NSPopoverPlacement) -> NSRect {
-        switch p.side {
-        case .minY: return p.frame.offsetBy(dx: 0, dy: distance)
-        case .maxY: return p.frame.offsetBy(dx: 0, dy: -distance)
-        case .minX: return p.frame.offsetBy(dx: distance, dy: 0)
-        default: return p.frame.offsetBy(dx: -distance, dy: 0)
-        }
     }
 
     func start() {
         guard duration > 0 else { finish(); return }
         startTime = CARuntime.now()
+        place()
         apply(0)
         let l = CADisplayLink { [weak self] _ in self?.step() }
         link = l
         l.add(to: .main, forMode: .default)
     }
 
-    /// The parent moved mid-animation: the destination moves with it.
+    /// The parent moved mid-animation: the destination moves with it, and the window
+    /// goes straight there (the fade carries on).
     func retarget(_ p: _NSPopoverPlacement) {
         target = p.frame
-        startFrame = _NSPopoverPop.startFrame(for: p)
+        place()
     }
 
     private func step() {
+        guard !finished else { return }
         let t = min(1, max(0, (CARuntime.now() - startTime) / duration))
         let eased = 1 - (1 - t) * (1 - t)
         apply(eased)
         if t >= 1 { finish() }
     }
 
+    private func place() {
+        if window.frame != target { window.setFrame(target, display: true) }
+    }
+
     private func apply(_ progress: Double) {
-        let k = CGFloat(progress)
-        let f = NSRect(x: startFrame.minX + (target.minX - startFrame.minX) * k, y: startFrame.minY + (target.minY - startFrame.minY) * k, width: target.width, height: target.height)
-        let rounded = NSRect(x: f.minX.rounded(), y: f.minY.rounded(), width: f.width, height: f.height)
-        if window.frame != rounded { window.setFrame(rounded, display: true) }
+        let a = CGFloat(min(1, max(0, progress)))
+        if window.alphaValue != a { window.alphaValue = a }
     }
 
     func finish() {
@@ -766,7 +798,8 @@ final class _NSPopoverFrameView: NSView {
         finished = true
         link?.invalidate()
         link = nil
-        apply(1)
+        place()
+        window.alphaValue = 1
         completion()
     }
 }

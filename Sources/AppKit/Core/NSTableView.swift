@@ -648,7 +648,7 @@ import CoreGraphics
         for o in _keyObservers { NotificationCenter.default.removeObserver(o) }
         _keyObservers.removeAll()
         guard let w = window else { return }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow._activeAppearanceDidChangeNotification] {
             _keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: w, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?._windowKeyStateChanged() }
             })
@@ -838,7 +838,7 @@ import CoreGraphics
 
     private var _isEmphasized: Bool {
         guard let w = window else { return false }
-        return w.isKeyWindow && w.firstResponder === self
+        return w._appearsActive && w.firstResponder === self
     }
 
     /// Moves the live row views to their rects (after a resize or a height change).

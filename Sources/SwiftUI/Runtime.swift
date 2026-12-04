@@ -150,17 +150,56 @@ public final class _ViewNode {
     var presentation = _Presentation()
     var runningAnimations: [_RunningAnimation] = []
     var implicitAnimation: Animation? = nil
+    /// The transaction this node was invalidated under in the pending pass: `.some(nil)` for
+    /// a plain state change, `.some(animation)` under `withAnimation`. Cleared with the pass.
+    var invalidationAnimation: Animation?? = nil
     var transition: AnyTransition? = nil
     var insertedThisPass = false
     var hasLaidOut = false
+    /// A list row whose body has not run: the `ForEach` element box and environment it
+    /// will run with once it scrolls near the visible rows (`_ListRowsPrimitive` realizes
+    /// it from `sizeThatFits`/`place`). Until then it has no primitive, no children and no
+    /// backing views, and the list sizes it by its estimate of a row.
+    var deferred: (box: _AnyViewBox, environment: EnvironmentValues)? = nil
+    var isDeferred: Bool { deferred != nil }
+    /// Runs the deferred row's body now (during the list's layout pass).
+    func realize() {
+        guard let d = deferred else { return }
+        deferred = nil
+        update(box: d.box, environment: d.environment, force: true)
+    }
+    /// Puts a realized row back into the deferred state: its subtree goes (backing views
+    /// leave the hierarchy, `onDisappear` fires, measurements drop), its `@State` cells stay,
+    /// and the next pass that finds it near the visible rows runs its body again. The list
+    /// does this to rows far from the band, so a transcript growing at its live edge keeps
+    /// a bounded number of realized rows however long it gets (ADR-0058 round 3: 1,000
+    /// realized rows cost 200 KB each and every animation frame walked them all).
+    func derealize() {
+        guard deferred == nil, !isExiting else { return }
+        let attached = isAttached
+        remove()
+        primitive = nil
+        isAttached = attached
+        needsUpdate = false
+        clearOwnMeasurements()
+        deferred = (box, environment)
+    }
     var isExiting = false
     var exiting: [_ViewNode] = []
 
+    /// Live nodes (a trace counter: `APPKITWIN_TRACE_FRAMES` prints it once a second).
+    nonisolated(unsafe) public static var _live = 0
+    /// Nodes made since launch (cost tests diff it around an operation).
+    nonisolated(unsafe) public static var _made = 0
+
     nonisolated init(box: _AnyViewBox, parent: _ViewNode?, root: _ViewRoot?) {
+        _ViewNode._live += 1
+        _ViewNode._made &+= 1
         self.box = box
         self.parent = parent
         self.root = root
     }
+    deinit { _ViewNode._live -= 1 }
 
     public var viewType: Any.Type { box.viewType }
     public var backingView: NSView? { primitive?.nsView }
@@ -191,31 +230,72 @@ public final class _ViewNode {
         var p = parent
         while let n = p { n.subtreeNeedsUpdate = true; p = n.parent }
         clearMeasurementUpChain()
-        root?.noteTransaction(Transaction._current)
+        root?.noteTransaction(Transaction._current, on: self)
         root?.scheduleUpdate()
         if root == nil { onNeedsUpdate?() }
     }
     /// A node outside any hosting tree (the App's own node, App.swift) is told this way.
     var onNeedsUpdate: (() -> Void)?
 
-    /// The animation in effect for changes found in this pass: the transaction's, else the
-    /// nearest enclosing `.animation(_:value:)` scope whose value changed.
+    /// The animation in effect for a frame change found in this pass: the transaction of
+    /// the invalidation that explains it (this node's own or an ancestor's, the nearest one
+    /// made under `withAnimation` winning), else the root's transaction, else the nearest
+    /// enclosing `.animation(_:value:)` scope whose value changed.
+    ///
+    /// A node whose subtree re-ran from a plain change takes none even while a
+    /// `withAnimation` runs elsewhere in the pass: a meter's capsule resized by a reading
+    /// landed in the same pass as a transcript line appended under a spring, and took the
+    /// spring (ADR-0058 round 6: the level bar followed the transcript's overshoot, and its
+    /// mask was rasterised on every tick of it). A node nothing on its path re-ran, moved by
+    /// a sibling's animated change, still takes the root's transaction: a row whose text
+    /// re-ran plainly while the rows above it were trimmed under the spring finds the
+    /// trim's animated invalidation on its path and slides with the pack.
     var effectiveAnimation: Animation? {
-        if let a = root?.transactionAnimation { return a }
+        var n: _ViewNode? = self
+        var plain = false
+        var implicit: Animation? = nil
+        while let node = n {
+            if implicit == nil, let a = node.implicitAnimation { implicit = a }
+            if let recorded = node.invalidationAnimation {
+                if let a = recorded { return a }
+                plain = true
+            }
+            n = node.parent
+        }
+        if plain { return implicit }
+        return root?.transactionAnimation ?? implicit
+    }
+
+    /// The animation for a change to this node's own values (a decoration's offset or
+    /// opacity, set when its body re-ran): the nearest `.animation(_:value:)` scope whose
+    /// value changed, else the transaction of the nearest invalidation that explains the
+    /// re-run (this node's own, or an ancestor's). A `withAnimation` elsewhere in the same
+    /// pass does not reach it: a meter ticking beside a transcript that scrolls under a
+    /// spring kept its peak line, not the spring's overshoot.
+    var ownChangeAnimation: Animation? {
         var n: _ViewNode? = self
         while let node = n {
             if let a = node.implicitAnimation { return a }
+            if let recorded = node.invalidationAnimation { return recorded }
             n = node.parent
         }
-        return nil
+        return root?.transactionAnimation
     }
 
-    /// Starts (or retargets) an animation of one presentation property.
-    func animate(_ property: _Presentation.Property, from: [CGFloat], to: [CGFloat], with animation: Animation) {
+    /// Starts (or retargets) an animation of one presentation property. `start`: an earlier
+    /// start time, to run in phase with an animation already in flight (a list row inserted
+    /// mid-animation rides along with the row above it); it is shown at that phase at once.
+    func animate(_ property: _Presentation.Property, from: [CGFloat], to: [CGFloat], with animation: Animation, start: CFTimeInterval? = nil) {
+        let now = CARuntime.now()
         runningAnimations.removeAll { $0.property == property }
-        runningAnimations.append(_RunningAnimation(property: property, from: from, to: to, animation: animation, start: CARuntime.now()))
-        if NSView._traceInvalidation { NSView._trace("animate \(viewType) \(property) \(from) -> \(to) at \(CARuntime.now())") }
-        presentation.set(property, from)          // shown at the start value until the first frame
+        runningAnimations.append(_RunningAnimation(property: property, from: from, to: to, animation: animation, start: start ?? now))
+        if NSView._traceInvalidation { NSView._trace("animate \(viewType) \(property) \(from) -> \(to) at \(now)") }
+        if let start, now > start {
+            let p = CGFloat(animation.progress(at: now - start))
+            presentation.set(property, from.indices.map { from[$0] + (to[$0] - from[$0]) * p })
+        } else {
+            presentation.set(property, from)      // shown at the start value until the first frame
+        }
         root?.animationsDidStart()
     }
 
@@ -260,6 +340,9 @@ public final class _ViewNode {
     /// Brings this node up to date with `box` under `environment`. `force` re-evaluates the
     /// body even when nothing of this node's own changed (the parent handed a new value).
     func update(box newBox: _AnyViewBox?, environment env: EnvironmentValues, force: Bool) {
+        // A deferred row has no body to re-run until the list realizes it (an observed
+        // value a de-realized row once read may still mark it stale).
+        if deferred != nil { return }
         if let newBox { box = newBox }
         // Cleared before the walk: a body run below may mark nodes stale again.
         let walksChildren = subtreeNeedsUpdate
@@ -309,18 +392,44 @@ public final class _ViewNode {
         }
     }
 
+    /// The list whose rows this `ForEach` supplies directly (through transparent groups and
+    /// row providers such as Section): its elements run their bodies only near the visible
+    /// rows. Sibyl's live transcript and post-show log hold thousands of rows; running every
+    /// row's body for each appended line (and all of them at first render) slowed the app as
+    /// the text grew.
+    private var lazyRowsContainer: _ListRowsPrimitive? {
+        guard primitive is _ForEachPrimitive else { return nil }
+        var p = parent
+        while let n = p {
+            if let prim = n.primitive {
+                if let list = prim as? _ListRowsPrimitive { return list }
+                if !prim.isLayoutTransparent { return nil }
+            } else if !(n.box.value is any _ListRowsProvider) { return nil }
+            p = n.parent
+        }
+        return nil
+    }
+
     private func reconcile(_ boxes: [_AnyViewBox], environment env: EnvironmentValues, force: Bool) {
-        var old = children
+        let old = children
         var next: [_ViewNode] = []
         next.reserveCapacity(boxes.count)
+        // Kept children by id: a linear search of the old children for each box was
+        // quadratic (3,000 identified rows: 4.5 million AnyHashable comparisons a pass).
+        var byID: [AnyHashable: [Int]] = [:]
+        for (k, o) in old.enumerated() { if let id = o.box.id { byID[id, default: []].append(k) } }
+        var taken = [Bool](repeating: false, count: old.count)
+        let lazy = lazyRowsContainer
+        lazy?.refreshBand()
+        var cursor: CGFloat = 0
         for (i, b) in boxes.enumerated() {
             var match: _ViewNode? = nil
             if let id = b.id {
-                if let k = old.firstIndex(where: { $0.box.id == id && $0.box.viewType == b.viewType }) { match = old.remove(at: k) }
-            } else if i < old.count, old[i].box.id == nil, old[i].box.viewType == b.viewType {
-                match = old.remove(at: i)
-                // Keep positional matching aligned after a removal.
-                old.insert(_placeholder, at: i)
+                if let k = byID[id]?.first(where: { !taken[$0] && old[$0].box.viewType == b.viewType }) { taken[k] = true; match = old[k] }
+            } else if i < old.count, !taken[i], old[i].box.id == nil, old[i].box.viewType == b.viewType {
+                // Positional matching stays aligned: a kept child keeps its index.
+                taken[i] = true
+                match = old[i]
             }
             let node: _ViewNode
             if let m = match {
@@ -332,6 +441,20 @@ public final class _ViewNode {
                 root?.noteInserted(node)
             }
             node.parent = self
+            if let lazy {
+                if !lazy.shouldRealize(node, cursor: &cursor) {
+                    node.deferred = (b, env)
+                    next.append(node)
+                    continue
+                }
+                if node.isDeferred {
+                    // Scrolled into range since the last pass: its first body run.
+                    node.deferred = nil
+                    node.update(box: b, environment: env, force: true)
+                    next.append(node)
+                    continue
+                }
+            }
             // An unforced pass hands a kept child the box it already has (the primitive was
             // not re-made): the child re-runs only if it is stale itself, so its measurements
             // stay valid.
@@ -343,7 +466,7 @@ public final class _ViewNode {
             node.update(box: unchanged || equal ? nil : b, environment: env, force: (force && !equal) || match == nil)
             next.append(node)
         }
-        for o in old where o !== _placeholder {
+        for (k, o) in old.enumerated() where !taken[k] {
             if let t = o.transition, let anim = o.effectiveAnimation, t.removal != .identity, !o.isExiting {
                 o.beginExit(with: anim)
             } else {
@@ -483,13 +606,37 @@ public final class _ViewNode {
         }
         needsPlace = false
         needsSync = true
+        // The sync walks down to this node only through ancestors that need it: one that a
+        // container usually places through (a ForEach element, an `.id` wrapper) but that was
+        // placed itself once keeps `hasLaidOut` with `needsSync` false, and a skipping sync
+        // stopped there for good. A list realizes a deferred row in `place` when the band
+        // moved without a re-measure (a taller window, a reader's `scrollTo`), and places
+        // that row's element directly in that one pass; from the next pass on it places the
+        // leaf below it, and the leaf's text stayed parked a row pitch off its slot while the
+        // rows moved up under it (Sibyl's matrix after a maximize, ADR-0058).
+        var up = parent
+        while let p = up, !p.needsSync { p.needsSync = true; up = p.parent }
         placedGeneration = generation
         _ViewNode._placeObserver?(self)
         let moved = rect != frame
         if hasLaidOut, primitive?.nsView != nil, rect != frame, let anim = effectiveAnimation {
             let from = presentedFrame
             animate(.frame, from: [from.minX, from.minY, from.width, from.height], to: [rect.minX, rect.minY, rect.width, rect.height], with: anim)
-        } else if runningAnimations.contains(where: { $0.property == .frame }) == false {
+        } else if let k = runningAnimations.firstIndex(where: { $0.property == .frame }) {
+            // Moved without an animation while one runs: the running one is retargeted by
+            // the same delta (additive, as SwiftUI's are), so it still ends on the frame it
+            // was given. Left alone it slid on to the stale frame and stayed there: a list
+            // row moved by an unanimated append mid-slide ended a row off (ADR-0058 round 5).
+            let a = runningAnimations[k]
+            if hasLaidOut, rect != frame, a.from.count == 4, a.to.count == 4 {
+                let d = [rect.minX - frame.minX, rect.minY - frame.minY, rect.width - frame.width, rect.height - frame.height]
+                runningAnimations[k] = _RunningAnimation(property: .frame, from: a.from.indices.map { a.from[$0] + d[$0] },
+                                                         to: a.to.indices.map { a.to[$0] + d[$0] }, animation: a.animation, start: a.start)
+                if let shown = presentation.frame {
+                    presentation.frame = CGRect(x: shown.minX + d[0], y: shown.minY + d[1], width: shown.width + d[2], height: shown.height + d[3])
+                }
+            }
+        } else {
             presentation.frame = nil
         }
         frame = rect
@@ -569,6 +716,50 @@ public final class _ViewNode {
         syncFrames(containerFrame: containerFrame, skipsClean: skipsClean)
     }
 
+    /// The fade the wrapper nodes above this one impose through a transition of their own
+    /// (and this node's, when no primitive of its own applies it): the product of their
+    /// `presentation.transition`, up to the nearest ancestor with a backing view, which
+    /// carries its own on that view. A `List` gives a row inserted under an animation the
+    /// default `.opacity` transition on its element node, which has no view; before this,
+    /// that transition ran on the node and reached no view, and the new row was drawn
+    /// opaque over the row it displaced for the first frame (ADR-0058 round 7).
+    /// `_DecorationPrimitive` folds its own node's transition into its view itself.
+    var inheritedTransitionAlpha: CGFloat {
+        func factor(_ n: _ViewNode) -> CGFloat {
+            guard n.transition != nil, !(n.primitive is _DecorationPrimitive) else { return 1 }
+            return min(1, max(0, n.presentation.transition))
+        }
+        var alpha = factor(self)
+        var n = parent
+        while let node = n, node.primitive?.nsView == nil {
+            alpha *= factor(node)
+            n = node.parent
+        }
+        return alpha
+    }
+    /// The backing view carries a wrapper's fade (true once it was set below 1, so it is
+    /// put back to 1 when the fade ends and left alone otherwise: a representable's own
+    /// alpha is its own).
+    var fadedByWrapper = false
+    private func applyInheritedTransition(to v: NSView) {
+        if primitive is _DecorationPrimitive { return }          // folds it into applyPresentation
+        let alpha = inheritedTransitionAlpha
+        guard alpha < 1 || fadedByWrapper else { return }
+        if v.alphaValue != alpha { v.alphaValue = alpha }
+        fadedByWrapper = alpha < 1
+    }
+    /// Puts a wrapper node's transition on the backing views below it now: the pass that
+    /// started it synced them already, and waiting for the first frame tick showed the
+    /// new row opaque for a frame.
+    func applyInheritedTransitionNow() {
+        if let v = primitive?.nsView {
+            if primitive is _DecorationPrimitive { primitive?.didSyncBackingViews(node: self) }
+            else { applyInheritedTransition(to: v) }
+            return
+        }
+        for c in children { c.applyInheritedTransitionNow() }
+    }
+
     func syncFrames(containerFrame: CGRect, skipsClean: Bool = false) {
         if skipsClean, !_ViewNode._noSkipDebug, hasLaidOut, !needsSync { return }
         needsSync = false
@@ -576,6 +767,7 @@ public final class _ViewNode {
             let pf = presentedFrame
             let f = CGRect(x: pf.minX - containerFrame.minX, y: pf.minY - containerFrame.minY, width: pf.width, height: pf.height)
             if v.frame != f { v.frame = f }
+            applyInheritedTransition(to: v)
             // Children of a backing view live inside it, or inside the container the
             // primitive names (a scroll view's document view).
             let inner = primitive?.childContainer ?? v
@@ -593,9 +785,11 @@ func _sameEnvironment(_ a: EnvironmentValues, _ b: EnvironmentValues) -> Bool {
     a.storage.keys == b.storage.keys && a._objects.count == b._objects.count && a._generation == b._generation
 }
 
-/// A leaf value a forced pass may keep: an equal `Text` (its value is all it draws).
+/// A value a forced pass may keep: an equal `Text` (its value is all it draws), or a
+/// composite view (or `.id` wrapper) whose stored properties are all equal
+/// (ViewEquality.swift: an appended line no longer re-runs every realized row's body).
 @MainActor func _sameLeafValue(_ a: _AnyViewBox, _ b: _AnyViewBox) -> Bool {
-    guard a.viewType == Text.self, b.viewType == Text.self, let x = a.value as? Text, let y = b.value as? Text else { return false }
+    guard a.viewType == Text.self, b.viewType == Text.self, let x = a.value as? Text, let y = b.value as? Text else { return _sameViewValue(a, b) }
     return x == y
 }
 
@@ -761,6 +955,8 @@ final class _ContainerView: NSView {
     /// The hover handlers changed: the area is rebuilt before the window next evaluates it.
     var needsTrackingAreaUpdate = false { didSet { if needsTrackingAreaUpdate { _setNeedsUpdateTrackingAreas() } } }
     override func draw(_ dirtyRect: NSRect) { drawHandler?(dirtyRect, self) }
+    /// A container without a draw handler draws nothing: no raster surface in a native host.
+    override var _drawsNoLayerContent: Bool { drawHandler == nil }
     /// Whether what the container draws depends on its size (a decoration's border). A
     /// plain container draws nothing: a resize repaints only what it exposed or covered,
     /// and the children it moves mark themselves (a list growing by a row repainted it all).
@@ -858,11 +1054,15 @@ public final class _ViewRoot: NSHostingRoot {
     /// The animation of the transaction that caused the pending update, if any.
     public private(set) var transactionAnimation: Animation?
     private var implicitScopes: [_ViewNode] = []
+    private var invalidatedNodes: [_ViewNode] = []
     private var insertedNodes: [_ViewNode] = []
     private var animating: [_ViewNode] = []
     private var displayLink: CADisplayLink?
 
-    init<V: View>(content: V) { contentBox = _ViewBox(content) }
+    init<V: View>(content: V) {
+        contentBox = _ViewBox(content)
+        if NSView._liveTraceExtra == nil { NSView._liveTraceExtra = { "\(_ViewNode._live) view nodes, " } }
+    }
 
     func setContent<V: View>(_ content: V) {
         contentBox = _ViewBox(content)
@@ -883,6 +1083,31 @@ public final class _ViewRoot: NSHostingRoot {
         rootNode?.remove()
         rootNode = nil
         host = nil
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    /// Off screen (the window closed or ordered out, the host view removed) the display link
+    /// stops: the animations keep their state and resume, from where the clock then stands,
+    /// when the host shows again. Before, a window closed mid-animation kept its root's
+    /// link running for as long as the root lived, and the frame clock with it.
+    public func hostVisibilityDidChange(_ visible: Bool) {
+        if !visible {
+            displayLink?.invalidate()
+            displayLink = nil
+        } else if displayLink == nil, hasRunningAnimations {
+            animationsDidStart()
+        }
+    }
+
+    /// Whether any node of the tree still animates.
+    var hasRunningAnimations: Bool {
+        func visit(_ n: _ViewNode) -> Bool {
+            if !n.runningAnimations.isEmpty { return true }
+            return n.children.contains(where: visit) || n.exiting.contains(where: visit)
+                || (n.primitive?.extraNodes ?? []).contains(where: visit)
+        }
+        return rootNode.map(visit) ?? false
     }
 
     public func contentDidChange() {
@@ -906,8 +1131,13 @@ public final class _ViewRoot: NSHostingRoot {
         scheduleUpdate()
     }
 
-    func noteTransaction(_ t: Transaction?) {
-        if let a = t?.animation, !(t?.disablesAnimations ?? false) { transactionAnimation = a }
+    func noteTransaction(_ t: Transaction?, on node: _ViewNode) {
+        let animation = (t?.disablesAnimations ?? false) ? nil : t?.animation
+        if let animation { transactionAnimation = animation }
+        // Invalidated twice in one pass, once under `withAnimation`: the animation stands.
+        if case .some(.some) = node.invalidationAnimation, animation == nil { return }
+        if node.invalidationAnimation == nil { invalidatedNodes.append(node) }
+        node.invalidationAnimation = .some(animation)
     }
     func noteImplicitAnimation(_ node: _ViewNode) { implicitScopes.append(node) }
     func noteInserted(_ node: _ViewNode) { insertedNodes.append(node) }
@@ -1046,12 +1276,15 @@ public final class _ViewRoot: NSHostingRoot {
                 n.presentation.transition = 0
                 n.animate(.transition, from: [0], to: [1], with: anim)
                 n.primitive?.didSyncBackingViews(node: n)
+                n.applyInheritedTransitionNow()     // a row that is its own element (a bare Text) included
             }
             n.insertedThisPass = false
         }
         insertedNodes = []
         for s in implicitScopes { s.implicitAnimation = nil }
         implicitScopes = []
+        for n in invalidatedNodes { n.invalidationAnimation = nil }
+        invalidatedNodes = []
         transactionAnimation = nil
         updateScheduled = false
     }

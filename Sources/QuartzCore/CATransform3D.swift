@@ -114,24 +114,41 @@ public func CATransform3DRotate(_ t: CATransform3D, _ angle: CGFloat, _ x: CGFlo
     CATransform3DConcat(CATransform3DMakeRotation(angle, x, y, z), t)
 }
 
-/// a * b: apply `a`, then `b`.
+/// a * b: apply `a`, then `b`. Written out so that composing a scene allocates nothing;
+/// the row arrays of `rows` cost ~3 KB per call on Windows and this runs several times
+/// per layer per commit.
 public func CATransform3DConcat(_ a: CATransform3D, _ b: CATransform3D) -> CATransform3D {
-    let ar = a.rows, br = b.rows
-    var out = [[CGFloat]](repeating: [0, 0, 0, 0], count: 4)
-    for i in 0..<4 {
-        for j in 0..<4 {
-            var s: CGFloat = 0
-            for k in 0..<4 { s += ar[i][k] * br[k][j] }
-            out[i][j] = s
-        }
-    }
-    var r = CATransform3DIdentity
-    r.rows = out
-    return r
+    CATransform3D(
+        m11: a.m11 * b.m11 + a.m12 * b.m21 + a.m13 * b.m31 + a.m14 * b.m41,
+        m12: a.m11 * b.m12 + a.m12 * b.m22 + a.m13 * b.m32 + a.m14 * b.m42,
+        m13: a.m11 * b.m13 + a.m12 * b.m23 + a.m13 * b.m33 + a.m14 * b.m43,
+        m14: a.m11 * b.m14 + a.m12 * b.m24 + a.m13 * b.m34 + a.m14 * b.m44,
+        m21: a.m21 * b.m11 + a.m22 * b.m21 + a.m23 * b.m31 + a.m24 * b.m41,
+        m22: a.m21 * b.m12 + a.m22 * b.m22 + a.m23 * b.m32 + a.m24 * b.m42,
+        m23: a.m21 * b.m13 + a.m22 * b.m23 + a.m23 * b.m33 + a.m24 * b.m43,
+        m24: a.m21 * b.m14 + a.m22 * b.m24 + a.m23 * b.m34 + a.m24 * b.m44,
+        m31: a.m31 * b.m11 + a.m32 * b.m21 + a.m33 * b.m31 + a.m34 * b.m41,
+        m32: a.m31 * b.m12 + a.m32 * b.m22 + a.m33 * b.m32 + a.m34 * b.m42,
+        m33: a.m31 * b.m13 + a.m32 * b.m23 + a.m33 * b.m33 + a.m34 * b.m43,
+        m34: a.m31 * b.m14 + a.m32 * b.m24 + a.m33 * b.m34 + a.m34 * b.m44,
+        m41: a.m41 * b.m11 + a.m42 * b.m21 + a.m43 * b.m31 + a.m44 * b.m41,
+        m42: a.m41 * b.m12 + a.m42 * b.m22 + a.m43 * b.m32 + a.m44 * b.m42,
+        m43: a.m41 * b.m13 + a.m42 * b.m23 + a.m43 * b.m33 + a.m44 * b.m43,
+        m44: a.m41 * b.m14 + a.m42 * b.m24 + a.m43 * b.m34 + a.m44 * b.m44)
 }
 
 /// Inverse by Gauss-Jordan elimination; returns the input when singular, as Core Animation does.
+/// Affine transforms (the common case) take the closed form and allocate nothing.
 public func CATransform3DInvert(_ t: CATransform3D) -> CATransform3D {
+    if t.m13 == 0, t.m14 == 0, t.m23 == 0, t.m24 == 0, t.m31 == 0, t.m32 == 0, t.m33 == 1, t.m34 == 0, t.m43 == 0, t.m44 == 1 {
+        let det = t.m11 * t.m22 - t.m12 * t.m21
+        guard abs(det) > 1e-12 else { return t }
+        let a = t.m22 / det, b = -t.m12 / det, c = -t.m21 / det, d = t.m11 / det
+        return CATransform3D(m11: a, m12: b, m13: 0, m14: 0,
+                             m21: c, m22: d, m23: 0, m24: 0,
+                             m31: 0, m32: 0, m33: 1, m34: 0,
+                             m41: -(t.m41 * a + t.m42 * c), m42: -(t.m41 * b + t.m42 * d), m43: -t.m43, m44: 1)
+    }
     var a = t.rows
     var inv = CATransform3DIdentity.rows
     for col in 0..<4 {

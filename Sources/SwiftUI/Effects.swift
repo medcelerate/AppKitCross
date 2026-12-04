@@ -68,34 +68,29 @@ func _gradientColor(_ stops: [_GradientStop], at t: CGFloat) -> CGColor {
     return NSColor(red: lo.r + (hi.r - lo.r) * f, green: lo.g + (hi.g - lo.g) * f, blue: lo.b + (hi.b - lo.b) * f, alpha: lo.a + (hi.a - lo.a) * f).cgColor
 }
 
-/// Draws a linear gradient inside `path` as bands along the axis from `start` to `end`
-/// (unit points of `rect`). CoreGraphics on Windows and Linux has no CGGradient yet
-/// (docs/ROADMAP.md), so the bands stand in on every platform.
+/// Fills `path` with a linear gradient between `start` and `end` (unit points of `rect`)
+/// through `CGContext.drawLinearGradient`: one gradient brush a paint on every backend
+/// (Apple's CoreGraphics, Direct2D, Cairo). It drew up to 256 band fills before, which
+/// was most of a level meter's paint on Windows (ADR-0058 round 5).
 func _drawLinearGradient(_ ctx: CGContext, path: CGPath, in rect: CGRect, stops: [_GradientStop], start: UnitPoint, end: UnitPoint) {
     guard !stops.isEmpty, rect.width > 0, rect.height > 0 else { return }
     ctx.saveGState()
+    defer { ctx.restoreGState() }
     ctx.addPath(path)
     ctx.clip(using: .winding)
     let p0 = CGPoint(x: rect.minX + start.x * rect.width, y: rect.minY + start.y * rect.height)
     let p1 = CGPoint(x: rect.minX + end.x * rect.width, y: rect.minY + end.y * rect.height)
-    let dx = p1.x - p0.x, dy = p1.y - p0.y
-    let len = (dx * dx + dy * dy).squareRoot()
-    let reach = (rect.width * rect.width + rect.height * rect.height).squareRoot() * 2 + 1
-    ctx.translateBy(x: p0.x, y: p0.y)
-    if len > 0.01 { ctx.rotate(by: atan2(dy, dx)) }
-    ctx.setFillColor(_gradientColor(stops, at: 0))
-    ctx.fill(CGRect(x: -reach, y: -reach, width: reach, height: 2 * reach))
-    ctx.setFillColor(_gradientColor(stops, at: 1))
-    ctx.fill(CGRect(x: len, y: -reach, width: reach, height: 2 * reach))
-    if len > 0.01 {
-        let bands = Int(min(256, max(16, len)))
-        for i in 0..<bands {
-            let t0 = CGFloat(i) / CGFloat(bands), t1 = CGFloat(i + 1) / CGFloat(bands)
-            ctx.setFillColor(_gradientColor(stops, at: (t0 + t1) / 2))
-            ctx.fill(CGRect(x: t0 * len - 0.25, y: -reach, width: (t1 - t0) * len + 0.5, height: 2 * reach))
-        }
+    let sorted = stops.sorted { $0.location < $1.location }
+    let padded = sorted.count == 1 ? [sorted[0], sorted[0]] : sorted
+    var components: [CGFloat] = []
+    var locations: [CGFloat] = []
+    for (i, s) in padded.enumerated() {
+        components += [s.r, s.g, s.b, s.a]
+        locations.append(padded.count == 2 && sorted.count == 1 ? CGFloat(i) : min(1, max(0, s.location)))
     }
-    ctx.restoreGState()
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let gradient = CGGradient(colorSpace: space, colorComponents: components, locations: locations, count: padded.count) else { return }
+    ctx.drawLinearGradient(gradient, start: p0, end: p1, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
 /// A `LinearGradient` used as a view: fills its bounds; the start and end points animate
@@ -218,28 +213,101 @@ final class _MaskPrimitive: _Primitive {
         let s = m.sizeThatFits(ProposedViewSize(rect.size))
         m.place(in: CGRect(origin: alignment.origin(of: s, in: rect, direction: node.environment.layoutDirection), size: s).integralIfNeeded)
     }
-    override func didLayout(node: _ViewNode) { view.needsDisplay = true }
+    // No `needsDisplay` on layout: a rasterised mask installs new mask contents (a layer
+    // change) and a clip mask changes only with its path; marking the container on every
+    // pass redrew the masked content (a meter's 256-band gradient) each time its body ran.
     override func didSyncBackingViews(node: _ViewNode) {
         guard let m = maskNode else { return }
         let pf = node.presentedFrame
         maskHost.frame = CGRect(origin: .zero, size: pf.size)
         m.syncBackingViews(in: maskHost, containerFrame: pf)
-        renderMask()
+        if let (path, alpha) = simpleClipPath(of: m, in: pf) { installClip(path, alpha: alpha) } else { renderMask(node: node) }
     }
+
+    /// The last mask installed: a clip path, or the signature of the rasterised hierarchy
+    /// (its backing views' frames). A sync that changes neither installs nothing: a level
+    /// meter whose body re-runs with the same level, or any state change elsewhere in the
+    /// window, used to rasterise every mask again (two offscreen passes each).
+    private var installedClip: (path: Path, alpha: CGFloat)?
+    private var renderedSignature: [CGRect]?
+
+    /// A mask made of one shape filled with one colour (a `Capsule` sized to a level, a
+    /// rounded rectangle) is a clip, not an alpha image: its path in the container's space,
+    /// and the fill's alpha, which the mask keeps as its opacity (the default fill is
+    /// `Color.primary`, the label colour, 85 % black on macOS: a shape mask dims its content
+    /// a little, as SwiftUI's does).
+    private func simpleClipPath(of mask: _ViewNode, in containerFrame: CGRect) -> (Path, CGFloat)? {
+        var leaf: (_ShapeViewPrimitive, _ViewNode)? = nil
+        func visit(_ n: _ViewNode) -> Bool {
+            if let prim = n.primitive, prim.nsView != nil {
+                guard leaf == nil, let shape = prim as? _ShapeViewPrimitive else { return false }
+                leaf = (shape, n)
+                return true
+            }
+            guard n.exiting.isEmpty else { return false }
+            return n.children.allSatisfy(visit)
+        }
+        // A frame or opacity animation on the shape keeps the clip: the path is taken from
+        // the presented frame and the alpha from the presented opacity, so it follows each
+        // tick. (A transcript appended under a spring reaches a meter's capsule through the
+        // root transaction; rasterising the mask on every tick of that spring, through a
+        // software offscreen, was a quarter of the PC's UI thread.) Any other animation (a
+        // scale or rotation) still needs the raster, which draws the presented transform.
+        guard visit(mask), let (shape, n) = leaf,
+              n.runningAnimations.allSatisfy({ $0.property == .frame || $0.property == .opacity }) else { return nil }
+        guard shape.stroke == nil, !shape.fillStyle.isEOFilled, let fill = shape.fill else { return nil }
+        let style = (fill as? AnyShapeStyle)?.style ?? fill
+        guard let color = style as? Color else { return nil }
+        let alpha = CGFloat(color.resolve(in: n.environment).opacity) * n.presentation.opacity
+        guard alpha > 0.01 else { return nil }
+        let f = n.presentedFrame
+        let local = CGRect(x: f.minX - containerFrame.minX, y: f.minY - containerFrame.minY, width: f.width, height: f.height)
+        guard local.width > 0, local.height > 0 else { return (Path(), alpha) }
+        return (shape.shape.path(in: local), alpha)
+    }
+
+    private func installClip(_ path: Path, alpha: CGFloat) {
+        guard let layer = view.layer else { return }
+        if let installed = installedClip, installed.path == path, installed.alpha == alpha, layer.mask is CAShapeLayer { return }
+        installedClip = (path, alpha)
+        renderedSignature = nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let shape = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+        shape.frame = CGRect(origin: .zero, size: view.bounds.size)
+        shape.path = path.cgPath
+        shape.opacity = Float(alpha)
+        if layer.mask !== shape { layer.mask = shape }
+        CATransaction.commit()
+    }
+
     /// Rasterises the mask hierarchy and installs it as the container layer's mask.
-    private func renderMask() {
+    private func renderMask(node: _ViewNode) {
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0, let layer = view.layer else { return }
+        var views: [NSView] = []
+        maskNode?.collectBackingViews(into: &views)
+        var signature = views.map(\.frame)
+        signature.append(bounds)
+        let animating = maskNode.map { Self.animates($0) } ?? false
+        let stale = views.contains { $0.needsDisplay } || animating
+        if !stale, let rendered = renderedSignature, rendered == signature, !(layer.mask is CAShapeLayer) { return }
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
         maskHost.cacheDisplay(in: maskHost.bounds, to: rep)
         guard let image = rep.cgImage else { return }
+        renderedSignature = signature
+        installedClip = nil
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let mask = layer.mask ?? CALayer()
+        let mask = (layer.mask is CAShapeLayer) || layer.mask == nil ? CALayer() : layer.mask!
         mask.frame = CGRect(origin: .zero, size: bounds.size)
         mask.contentsScale = layer.contentsScale
         mask.contents = image
-        if layer.mask == nil { layer.mask = mask }
+        if layer.mask !== mask { layer.mask = mask }
         CATransaction.commit()
+    }
+
+    private static func animates(_ n: _ViewNode) -> Bool {
+        if !n.runningAnimations.isEmpty { return true }
+        return n.children.contains(where: animates) || n.exiting.contains(where: animates)
     }
 }
 

@@ -159,7 +159,7 @@ import CoreText
             // draws the title bar.
             let top = _hasClientSideTitleBar && !_styleMask.contains(.fullSizeContentView) ? frame.size : _platformContentSize
             v.style = _windowButtonStyle
-            v.layout(in: top, styleMask: _styleMask, isKey: _isKey)
+            v.layout(in: top, styleMask: _styleMask, isKey: _appearsActive)
             v.isHidden = !_showsWindowButtons
             // A unified caption with no toolbar to show the title shows it in the band.
             v.titleText = _usesUnifiedCaption && _toolbarMetrics == nil && _titleVisibility == .visible ? _title : nil
@@ -510,6 +510,52 @@ import CoreText
     private weak var _delegate: (any NSWindowDelegate)?
     private var _isKey = false
     private var _isMain = false
+    /// Whether the chrome (title band, title, window buttons, toolbar, menu row) draws
+    /// active: the window is key, or one of its child windows (a popover) or its sheet is,
+    /// as on macOS, where a popover takes the keyboard while its parent stays main and
+    /// keeps its active title bar. (The application's active state is not what decides it:
+    /// no backend reports app activation; a window of another app in front means no window
+    /// of this one is key.)
+    ///
+    /// Everything that draws by the window's activity reads this rather than
+    /// `isKeyWindow`: the chrome, the menu row, the hosting environment's
+    /// `controlActiveState`, emphasized table and SwiftUI list selections, effect views that
+    /// follow the window's state and the macOS control look's accents (ADR-0058 round 5).
+    public var _appearsActive: Bool {
+        if _isKey { return true }
+        if _childWindows.contains(where: { $0._isKey && $0.isVisible }) { return true }
+        if let sheet = attachedSheet, sheet._isKey, sheet.isVisible { return true }
+        return false
+    }
+    /// Posted (object: the window) when a child window or the attached sheet gained or lost
+    /// the keyboard, so `_appearsActive` may have changed while `isKeyWindow` did not: what
+    /// observes the key notifications for its look observes this too (hosting views
+    /// refresh `controlActiveState`, tables re-evaluate their emphasized selection).
+    internal static let _activeAppearanceDidChangeNotification = NSNotification.Name("_AppKitCrossWindowActiveAppearanceDidChange")
+    /// A child window or sheet gained or lost the keyboard: everything that draws by
+    /// `_appearsActive` repaints (the band above the content, the buttons, the toolbar, the
+    /// title bar accessories, the menu row, effect views that follow the window's state,
+    /// the macOS look's accents) and the observers of
+    /// `_activeAppearanceDidChangeNotification` (hosting environments, tables) re-evaluate.
+    internal func _chromeActivityDidChange() {
+        _ensureWindowButtons()
+        _windowButtons?.needsDisplay = true
+        _toolbarView?.needsDisplay = true
+        _accessoryHost?.needsDisplay = true
+        _menuBarRow?.needsDisplay = true
+        let content = _platformContentSize
+        if frame.height > content.height {
+            _platform?.setNeedsDisplay(NSRect(x: 0, y: content.height, width: frame.width, height: frame.height - content.height))
+        }
+        if _NSControlStyle.macControls { _redisplayControlsForKeyChange() } else if let root = _contentView {
+            func mark(_ v: NSView) {
+                if let e = v as? NSVisualEffectView, e.state == .followsWindowActiveState { e.needsDisplay = true }
+                for s in v.subviews { mark(s) }
+            }
+            mark(root)
+        }
+        post(NSWindow._activeAppearanceDidChangeNotification)
+    }
     private var _isClosing = false
     private var _windowNumber = 0
     private var _level: NSWindow.Level = .normal
@@ -895,7 +941,7 @@ import CoreText
         let chrome = _chrome
         if chrome.transparentTitleBar {
             context.setFillColor(_backgroundColor.cgColor)
-        } else if _isKey {
+        } else if _appearsActive {
             context.setFillColor(dark ? CGColor(red: 0.23, green: 0.23, blue: 0.24, alpha: 1) : CGColor(red: 0.91, green: 0.91, blue: 0.91, alpha: 1))
         } else {
             context.setFillColor(dark ? CGColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1) : CGColor(red: 0.96, green: 0.96, blue: 0.96, alpha: 1))
@@ -909,7 +955,7 @@ import CoreText
             let previous = NSGraphicsContext.current
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
             let font = NSFont.titleBarFont(ofSize: 13)
-            let color = _isKey ? NSColor.windowFrameTextColor : NSColor.secondaryLabelColor
+            let color = _appearsActive ? NSColor.windowFrameTextColor : NSColor.secondaryLabelColor
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = _title.size(withAttributes: attributes)
             // Centred in the band, kept clear of the buttons at whichever edge they sit.
@@ -1707,6 +1753,7 @@ import CoreText
         if let previous = app.keyWindow, previous !== self { previous.resignKey() }
         _isKey = true
         app._keyWindow = self
+        _parent?._chromeActivityDidChange()
         // The first time the window is key, `initialFirstResponder` takes focus (macOS
         // does this when the window is first shown), so typing reaches the document's view.
         if firstResponder == nil || firstResponder === self, let initial = _initialFirstResponder, initial.window === self {
@@ -2697,6 +2744,7 @@ import CoreText
         guard _isKey else { return }
         if NSView._traceInvalidation { NSView._trace("resignKey \'\(_title)\'") }
         _isKey = false
+        _parent?._chromeActivityDidChange()
         _menuBarRow?.deactivateKeyboard()
         _menuBarRow?.needsDisplay = true
         // Losing the keyboard (another window or application activated) dismisses open menus.
@@ -2858,6 +2906,7 @@ import CoreText
             _lastMouseLocation = event.locationInWindow
             let hit = _hitTest(event.locationInWindow)
             if NSView._traceInvalidation { NSView._trace("mouse down '\(_title)' at \(event.locationInWindow) -> \(hit.map { String(describing: type(of: $0)) } ?? "window") accessory host \(_accessoryHost.map { "\($0.frame) hidden \($0.isHidden) bands \($0.paintedBands)" } ?? "none")") }
+            if NSView._traceViews { NSView._traceViewTree(hit: hit, in: self) }
             _mouseDownView = hit
             if let v = hit, v._takesFirstResponderOnMouseDown, firstResponder !== v { _ = makeFirstResponder(v) }
             _dispatchMouse(event, to: hit ?? self)

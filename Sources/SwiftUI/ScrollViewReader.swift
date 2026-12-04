@@ -27,6 +27,15 @@ extension _ViewNode {
     /// `.id` wrapper) that layout passes through, the union of its laid-out leaves.
     var _laidOutFrame: CGRect? {
         if hasLaidOut { return frame }
+        // A list row not yet realized: where the list estimates it (the scroll lands near
+        // it, the row runs in the pass that follows, and `scrollTo` scrolls again).
+        if isDeferred {
+            var p = parent
+            while let n = p {
+                if let list = n.primitive as? _ListRowsPrimitive { return list.estimatedFrame(of: self, listNode: n) }
+                p = n.parent
+            }
+        }
         let frames = children.compactMap(\._laidOutFrame)
         guard let first = frames.first else { return nil }
         return frames.dropFirst().reduce(first) { $0.union($1) }
@@ -88,7 +97,15 @@ public struct ScrollViewProxy {
         let key = AnyHashable(id)
         reader.pending = (key, anchor)
         _ = _ScrollViewReaderPrimitive.scroll(in: reader.node, to: key, anchor: anchor)
-        reader.node?.setNeedsUpdate()
+        // A layout pass for the pending scroll, not a re-run of the reader's content: that
+        // re-ran the whole List body (every ForEach element boxed and reconciled again) for
+        // each line a transcript appended and followed (ADR-0058 round 9). The transaction
+        // is noted as an invalidation's would be, so a `withAnimation` around the call still
+        // scopes the pass.
+        if let node = reader.node {
+            node.root?.noteTransaction(Transaction._current, on: node)
+            node.invalidateMeasurement()
+        }
     }
 }
 
@@ -106,7 +123,8 @@ public struct ScrollViewReader<Content: View>: View, _PrimitiveView {
 @MainActor
 final class _ScrollViewReaderPrimitive: _Primitive {
     let reader: ScrollViewProxy.Reader
-    private let view = _ContainerView(frame: .zero)
+    /// Made on first use (a re-run's primitive never shows it).
+    private lazy var view = _ContainerView(frame: .zero)
 
     init<Content: View>(node: _ViewNode, content: (ScrollViewProxy) -> Content) {
         // The node's own reader survives updates (the runtime makes a fresh primitive per
@@ -261,10 +279,15 @@ final class _ScrollConfiguredPrimitive: _Primitive {
         // Keep the anchor's point of the content where it is in the view.
         var origin = p.scroll.contentView.bounds.origin
         let wasMaxY = max(0, last.height - visible.height), wasMaxX = max(0, last.width - visible.width)
-        // A view scrolled to the anchored end stays at that end.
-        if anchor.y >= 1, origin.y >= wasMaxY - 1 { origin.y = max(0, doc.height - visible.height) }
+        // A view scrolled to the anchored end stays at that end. A document that shrank has
+        // had the clip view clamp the origin to its new end already: that is the end too.
+        // Compared with the old end alone it read as scrolled away, and the shrink was taken
+        // off again, leaving a live transcript a trimmed row's height above its newest line
+        // for good (Sibyl's matrix columns trim their first line as each one lands).
+        let newMaxY = max(0, doc.height - visible.height), newMaxX = max(0, doc.width - visible.width)
+        if anchor.y >= 1, origin.y >= min(wasMaxY, newMaxY) - 1 { origin.y = newMaxY }
         else { origin.y += anchor.y * (doc.height - last.height) }
-        if anchor.x >= 1, origin.x >= wasMaxX - 1 { origin.x = max(0, doc.width - visible.width) }
+        if anchor.x >= 1, origin.x >= min(wasMaxX, newMaxX) - 1 { origin.x = newMaxX }
         else { origin.x += anchor.x * (doc.width - last.width) }
         origin.y = min(max(0, origin.y), max(0, doc.height - visible.height))
         origin.x = min(max(0, origin.x), max(0, doc.width - visible.width))
