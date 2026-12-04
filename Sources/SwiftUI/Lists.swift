@@ -852,6 +852,24 @@ final class _ListRowsPrimitive: _Primitive {
         return out
     }
 
+    /// The state of the band and the last rows, a line each: what a test prints when a line
+    /// that landed at the live edge has no row (the macOS release CI run of ADR-0058 round 11,
+    /// which no local build reproduced).
+    func _liveEdgeReport(last n: Int = 3) -> String {
+        var out: [String] = []
+        out.append("list view \(view.frame) visible \(view.visibleRect) band \(band) visibleBand \(visibleBand) estimate \(estimatedRowHeight) slotsEnd \(lastSlotsEnd)")
+        out.append("rows \(rowNodes.count) deferredRows \(hasDeferredRows) realized \(realizedCount) derealized \(derealizedCount) passes \(layoutPasses) node frame \(node?.frame ?? .null) children \(node?.children.count ?? -1) needsUpdate \(node?.needsUpdate ?? false) needsPlace \(node?.needsPlace ?? false)")
+        if let node { out.append("current rows (fresh walk): \(rows(node).count)") }
+        for (i, r) in rowNodes.enumerated().suffix(n) {
+            let e = elementNode(of: r)
+            var views: [NSView] = []
+            r.collectBackingViews(into: &views)
+            let frames = views.map { $0.convert($0.bounds, to: view) }
+            out.append("row \(i) id \(String(describing: r.box.id).prefix(40)) deferred \(r.isDeferred) laidOut \(r.hasLaidOut) inserted \(e.insertedThisPass) element==row \(e === r) frame \(lastRowFrames[ObjectIdentifier(r)].map { "\($0)" } ?? "none") slotFrame \(lastRowFrames[slotKey(of: r)].map { "\($0)" } ?? "none") slotHeight \(slotHeights[slotKey(of: r)].map { "\($0)" } ?? "none") views \(views.map { "\(type(of: $0))" }) at \(frames) attached \(views.map { $0.isDescendant(of: view) })")
+        }
+        return out.joined(separator: "\n")
+    }
+
     // MARK: Rows inserted mid-animation
 
     /// The topmost backing-view nodes of a row (nested backing views follow their parent's

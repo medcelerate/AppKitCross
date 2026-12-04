@@ -163,6 +163,14 @@ final class SwiftUIListLiveEdgeTests: XCTestCase, @unchecked Sendable {
                     XCTAssertEqual(now[n]!.minY, f.minY, accuracy: 0.5, "row \(n) moved on frame \(pass) of the append")
                 }
                 XCTAssertGreaterThanOrEqual(now[lastLine + 1]?.minY ?? -1, before[lastLine]!.maxY - 0.5, "the new row sits below the previous last one on frame \(pass)")
+                if now[lastLine + 1] == nil, pass < 2 {
+                    // The macOS release CI run lost the landed line (ADR-0058 round 11); no local
+                    // build reproduced it, so the failure explains itself in the log.
+                    let sv = scrollView(h)
+                    print("[live-edge] frame \(pass): lines \(model.lines.count), realized \(lineNumbers(h).sorted().suffix(4)), clip \(sv.contentView.bounds) document \(sv.documentView!.frame) scale \(w.backingScaleFactor) screen \(NSScreen.main?.frame ?? .null) now \(CARuntime.now())")
+                    print(list(h)._liveEdgeReport(last: 4))
+                    for line in list(h).slotMismatches() { print("[live-edge] slot check: \(line)") }
+                }
                 CARuntime.tick(); settle(host)
             }
             w.close()
